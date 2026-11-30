@@ -57,6 +57,7 @@
       [(query)]="query"
       [toolbar]="false"
       [pageSize]="6"
+      (cxBackgroundClick)="path.set(null)"
       [labels]="{ canvas: 'Attack graph' }"
     >
       <ng-template cxIcon let-name><mat-icon [svgIcon]="name" /></ng-template>

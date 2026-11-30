@@ -41,8 +41,11 @@ import {
 } from './layout/layout';
 import {
   CxAction,
+  CxBackgroundClickEvent,
   CxDirection,
+  CxDroppedEdge,
   CxEdge,
+  CxEdgeClickEvent,
   CxEdgeType,
   CxField,
   CxGraphHooks,
@@ -54,6 +57,7 @@ import {
   CxNodeType,
   CxStatus,
   CxTone,
+  CxViewportEvent,
 } from './model';
 import { CxIconDirective, CxNodeBodyDirective, CxNodeDetailDirective } from './templates';
 import { CxViewGraph, CxViewNode, ancestorsOf, buildHierarchy, buildViewGraph, defaultExpanded } from './view-graph';
@@ -111,6 +115,34 @@ interface EdgeVm {
   width: number;
   dash: string | null;
   badge: string | undefined;
+  count: number;
+}
+
+interface EdgeListVm {
+  id: string;
+  kind: string;
+  kindLabel: string;
+  color: string;
+  x: number;
+  y: number;
+  items: { edge: CxEdge; from: string; to: string; target: string }[];
+}
+
+interface RelationVm {
+  key: string;
+  /** The node at the other end. */
+  id: string;
+  text: string;
+  count: number;
+  color: string;
+}
+
+interface PendingReveal {
+  id: string;
+  resolve: (done: boolean) => void;
+  /** True once the groups around the node are open and only the centring is left. */
+  started: boolean;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 interface CardVm {
@@ -124,6 +156,9 @@ interface CardVm {
   actions: CxAction[];
   incoming: number;
   outgoing: number;
+  /** Set when the card lists its relations instead of counting them. */
+  relations: RelationVm[] | null;
+  ctx: CxNodeTemplateContext<any>;
 }
 
 const TOGGLE_ACTION = 'cx:toggle';
@@ -133,6 +168,10 @@ const MONO_SIZE = { width: 240, height: 56 };
 const GROUP_SIZE = { width: 280, height: 112 };
 const MORE_SIZE = { width: 240, height: 44 };
 const CULL_ABOVE = 300;
+const LEGEND_COLUMN = 244;
+/** How long `reveal()` waits for a node that is not in the graph yet. */
+const REVEAL_WAIT = 5000;
+const NO_INSETS = { left: 0, right: 0 };
 
 function toneVar(tone: CxTone, part: 'tint' | 'text' | 'line'): string {
   return `var(--cx-${tone}-${part}, var(--cxd-${tone}-${part}, var(--cxd-basic-${part})))`;
@@ -159,6 +198,7 @@ function isThenable<T>(v: unknown): v is PromiseLike<T> {
     class: 'cx-graph',
     '[class.cx-graph--panning]': 'panning()',
     '[class.cx-graph--still]': '!animate()',
+    '[class.cx-graph--gliding]': 'gliding()',
   },
 })
 export class CxGraphComponent {
@@ -172,12 +212,29 @@ export class CxGraphComponent {
   /** Node types for this graph. Merged over the ones from `provideCxGraph`. */
   readonly nodeTypes = input<Record<string, CxNodeType<any>>>({});
   readonly edgeTypes = input<Record<string, CxEdgeType>>({});
+  /** Type for node kinds that are not in `nodeTypes`. */
+  readonly defaultNodeType = input<CxNodeType<any> | null>(null);
+  /** Type for edge kinds that are not in `edgeTypes`. */
+  readonly defaultEdgeType = input<CxEdgeType | null>(null);
   readonly hooks = input<CxGraphHooks<any>>({});
 
   // ---- Layout
   readonly direction = input<CxDirection>('RIGHT');
   readonly layout = input<CxLayoutEngine | null>(null);
   readonly layoutOptions = input<Partial<Omit<CxLayoutOptions, 'direction'>>>({});
+  /**
+   * `full` lays the graph out from scratch on every change. `preserve` asks
+   * the layout engine to keep what is on screen where it is when the data
+   * changes, and keeps the view on the node nearest its centre.
+   */
+  readonly layoutStability = input<'full' | 'preserve'>('full');
+  /**
+   * What the view does when a group opens. `none`: the group's header stays
+   * where it is. `keep-header`: the same, then the view pans as little as
+   * needed to show the group. `fit-group`: the view also zooms out when the
+   * group is larger than the view.
+   */
+  readonly revealOnExpand = input<'none' | 'keep-header' | 'fit-group'>('keep-header');
   /** Groups nested less deep than this start expanded. */
   readonly expandDepth = input(1);
   /** Groups with more children than this start collapsed. */
@@ -200,6 +257,10 @@ export class CxGraphComponent {
   readonly toolbar = input(true);
   readonly legend = input(true);
   readonly minimap = input(true);
+  /** `side` gives the legend its own column next to the canvas. */
+  readonly legendPosition = input<'overlay-left' | 'overlay-right' | 'side'>('overlay-left');
+  /** `list` makes the detail card list each relation as a link instead of two counts. */
+  readonly cardRelations = input<'count' | 'list'>('count');
   /** What the mouse wheel does. Ctrl or Cmd plus wheel always zooms. */
   readonly wheel = input<'pan' | 'zoom' | 'none'>('pan');
   readonly minZoom = input(0.2);
@@ -211,6 +272,14 @@ export class CxGraphComponent {
   /** The hovered or focused node changed. */
   readonly cxHover = output<CxNode | null>();
   readonly cxNodeClick = output<CxNode>();
+  /** An edge badge was used, or one edge was picked from its list. */
+  readonly cxEdgeClick = output<CxEdgeClickEvent>();
+  /** The view moved or zoomed. Debounced. */
+  readonly cxViewportChange = output<CxViewportEvent>();
+  /** The user started or stopped working with the graph. See `interacting`. */
+  readonly cxInteraction = output<'start' | 'end'>();
+  /** Empty canvas was clicked. */
+  readonly cxBackgroundClick = output<CxBackgroundClickEvent>();
 
   private readonly detailTemplates = contentChildren(CxNodeDetailDirective);
   private readonly bodyTemplates = contentChildren(CxNodeBodyDirective);
@@ -226,9 +295,38 @@ export class CxGraphComponent {
   }));
   private readonly allNodeTypes = computed(() => ({ ...this.config.nodeTypes, ...this.nodeTypes() }));
   private readonly allEdgeTypes = computed(() => ({ ...this.config.edgeTypes, ...this.edgeTypes() }));
+  private readonly nodeFallback = computed(() => this.defaultNodeType() ?? this.config.defaultNodeType ?? null);
+  private readonly edgeFallback = computed<CxEdgeType>(
+    () => this.defaultEdgeType() ?? this.config.defaultEdgeType ?? {},
+  );
+  /**
+   * The parts of the types that decide what is on screen. It only changes
+   * when one of those parts does, so new type objects with the same
+   * settings do not rebuild the graph.
+   */
+  private readonly kindFlags = computed(
+    () => {
+      const nodeTypes = this.allNodeTypes();
+      const edgeTypes = this.allEdgeTypes();
+      const node = this.nodeFallback();
+      const edge = this.edgeFallback();
+      const isGroup = (kind: string) => !!(nodeTypes[kind] ?? node)?.group;
+      const isRendered = (kind: string) => (edgeTypes[kind] ?? edge).render !== false;
+      const sig = JSON.stringify([
+        Object.keys(nodeTypes).sort().map((k) => [k, isGroup(k)]),
+        !!node?.group,
+        Object.keys(edgeTypes).sort().map((k) => [k, isRendered(k)]),
+        edge.render !== false,
+      ]);
+      return { sig, isGroup, isRendered };
+    },
+    { equal: (a, b) => a.sig === b.sig },
+  );
   private readonly statusTones = { ...CX_DEFAULT_STATUS_TONES, ...this.config.statusTones };
   private readonly icons: Record<string, string> = { ...CX_ICONS, ...this.config.icons };
   private readonly warned = new Set<string>();
+  private readonly warnedOverflow = new Set<string>();
+  private readonly warnedDropped = new Set<string>();
 
   // ---- Graph
   private readonly lazy = signal<{ nodes: CxNode[]; edges: CxEdge[] }>({ nodes: [], edges: [] });
@@ -246,10 +344,7 @@ export class CxGraphComponent {
     const extra = this.lazy().edges;
     return extra.length ? [...this.edges(), ...extra] : this.edges();
   });
-  private readonly isGroupKind = computed(() => {
-    const types = this.allNodeTypes();
-    return (kind: string) => !!types[kind]?.group;
-  });
+  private readonly isGroupKind = computed(() => this.kindFlags().isGroup);
   private readonly hierarchy = computed(() => buildHierarchy(this.allNodes(), this.isGroupKind()));
   private readonly defaults = computed(() =>
     defaultExpanded(this.allNodes(), this.isGroupKind(), this.expandDepth(), this.collapseThreshold()),
@@ -262,11 +357,48 @@ export class CxGraphComponent {
       shown: (id) => this.shown().get(id) ?? this.pageSize(),
       isGroupKind: this.isGroupKind(),
       hiddenEdgeKinds: this.hiddenEdgeKinds(),
+      isRendered: this.kindFlags().isRendered,
     }),
+  );
+
+  /** Input edges that are not on screen because of what they join, with the reason. */
+  readonly droppedEdges = computed<readonly CxDroppedEdge[]>(() => this.view().dropped);
+
+  /** What the layout engine gets. It only changes when the layout would. */
+  private readonly layoutInput = computed(
+    () => {
+      const view = this.view();
+      const types = this.allNodeTypes();
+      const edgeTypes = this.allEdgeTypes();
+      const fallback = this.edgeFallback();
+      const direction = this.direction();
+      const custom = new Set(this.bodyTemplates().map((d) => d.kind()));
+      const options: CxLayoutOptions = {
+        ...CX_DEFAULT_LAYOUT_OPTIONS,
+        // Rows have more room than columns before they need to wrap.
+        wrapAt: direction === 'DOWN' ? 1040 : CX_DEFAULT_LAYOUT_OPTIONS.wrapAt,
+        ...this.layoutOptions(),
+        direction,
+      };
+      const input = {
+        nodes: view.nodes.map((v) => this.layoutNode(v, types, custom)),
+        edges: [...view.edges, ...view.layoutEdges].map((e) => ({
+          id: e.id,
+          from: e.from,
+          to: e.to,
+          constraint: (edgeTypes[e.kind] ?? fallback).layout !== false,
+        })),
+        options,
+      };
+      return { input, sig: JSON.stringify(input) };
+    },
+    { equal: (a, b) => a.sig === b.sig },
   );
 
   private readonly scene = signal<Scene | null>(null);
   private layoutRun = 0;
+  private laidOut: { input: unknown; engine: CxLayoutEngine; direction: CxDirection; result?: CxLayoutResult } | null = null;
+  private latestView: CxViewGraph | null = null;
 
   // ---- Viewport
   protected readonly tx = signal(0);
@@ -276,9 +408,16 @@ export class CxGraphComponent {
   private readonly size = signal({ width: 0, height: 0 });
   protected readonly panning = signal(false);
   protected readonly animate = signal(false);
+  /** True while the view itself moves with the nodes' move animation. */
+  protected readonly gliding = signal(false);
+  private glideTimer: ReturnType<typeof setTimeout> | undefined;
   private fitted = false;
   private anchor: { id: string; x: number; y: number } | null = null;
-  private centreOn: string | null = null;
+  private opened: string | null = null;
+  private pendingReveal: PendingReveal | null = null;
+  private moveSource: 'user' | 'api' = 'api';
+  private moveTimer: ReturnType<typeof setTimeout> | undefined;
+  private sourceTimer: ReturnType<typeof setTimeout> | undefined;
 
   // ---- Interaction
   private readonly hover = signal<string | null>(null);
@@ -289,6 +428,11 @@ export class CxGraphComponent {
   private drag: { x: number; y: number; tx: number; ty: number; moved: boolean; onNode: boolean } | null = null;
   private pinch: { dist: number; zoom: number } | null = null;
   private suppressClick = false;
+  private readonly pressed = signal(false);
+  private readonly recent = signal(false);
+  private recentTimer: ReturnType<typeof setTimeout> | undefined;
+  private wasInteracting = false;
+  protected readonly openEdge = signal<string | null>(null);
 
   /** Number of nodes on screen. Stubs are not counted. */
   readonly visibleCount = computed(() => this.vms().filter((n) => n.role !== 'more').length);
@@ -296,37 +440,34 @@ export class CxGraphComponent {
   protected readonly zoomPct = computed(() => Math.round(this.zoom() * 100));
 
   constructor() {
-    // Lay out whenever the visible graph changes.
+    // Lay out whenever the visible graph changes in a way the layout can see.
     effect(() => {
       const view = this.view();
+      const { input } = this.layoutInput();
       const engine = this.layout() ?? this.config.layout ?? { layout: layeredLayout };
-      const direction = this.direction();
-      const options: CxLayoutOptions = {
-        ...CX_DEFAULT_LAYOUT_OPTIONS,
-        // Rows have more room than columns before they need to wrap.
-        wrapAt: direction === 'DOWN' ? 1040 : CX_DEFAULT_LAYOUT_OPTIONS.wrapAt,
-        ...this.layoutOptions(),
-        direction,
-      };
-      const types = this.allNodeTypes();
-      const edgeTypes = this.allEdgeTypes();
+      const stability = this.layoutStability();
       untracked(() => {
-        const run = ++this.layoutRun;
-        const result = engine.layout({
-          nodes: view.nodes.map((v) => this.layoutNode(v, types)),
-          edges: view.edges.map((e) => ({
-            id: e.id,
-            from: e.from,
-            to: e.to,
-            constraint: edgeTypes[e.kind]?.layout !== false,
-          })),
-          options,
-        });
-        if (isThenable<CxLayoutResult>(result)) {
-          result.then((r) => run === this.layoutRun && this.commit({ view, layout: r }));
-        } else {
-          this.commit({ view, layout: result });
+        this.latestView = view;
+        const last = this.laidOut;
+        if (last && last.input === input && last.engine === engine) {
+          // Same boxes and edges: keep the layout, show the new content.
+          if (last.result) this.commit({ view, layout: last.result });
+          return;
         }
+        const run = ++this.layoutRun;
+        const direction = input.options.direction;
+        const before = this.scene()?.layout.nodes;
+        const previous = stability === 'preserve' && before?.size && last?.direction === direction ? before : undefined;
+        const job: NonNullable<typeof this.laidOut> = { input, engine, direction };
+        this.laidOut = job;
+        const done = (result: CxLayoutResult) => {
+          if (run !== this.layoutRun) return;
+          job.result = result;
+          this.commit({ view: this.latestView!, layout: result }, !!previous);
+        };
+        const result = engine.layout(previous ? { ...input, previous } : input);
+        if (isThenable<CxLayoutResult>(result)) result.then(done);
+        else done(result);
       });
     });
 
@@ -365,6 +506,56 @@ export class CxGraphComponent {
       untracked(() => this.cxHover.emit(id ? (this.vmById().get(id)?.node ?? null) : null));
     });
 
+    // Tell the host when the view moved, once it has come to rest.
+    effect(() => {
+      const event = { x: this.tx(), y: this.ty(), k: this.zoom() };
+      untracked(() => {
+        if (!this.fitted) return;
+        clearTimeout(this.moveTimer);
+        this.moveTimer = setTimeout(() => {
+          this.moveTimer = undefined;
+          const source = this.moveSource;
+          this.moveSource = 'api';
+          this.cxViewportChange.emit({ ...event, source });
+        }, 120);
+      });
+    });
+
+    effect(() => {
+      const on = this.interacting();
+      untracked(() => {
+        if (on === this.wasInteracting) return;
+        this.wasInteracting = on;
+        this.cxInteraction.emit(on ? 'start' : 'end');
+      });
+    });
+
+    // A reveal that waits for its node or for a visible canvas.
+    effect(() => {
+      this.hierarchy();
+      untracked(() => this.startReveal());
+    });
+    effect(() => {
+      this.size();
+      untracked(() => this.tryCentre());
+    });
+
+    // The list of merged edges closes when its edge is gone.
+    effect(() => {
+      if (this.openEdge() && !this.edgeList()) untracked(() => this.openEdge.set(null));
+    });
+
+    if (isDevMode()) {
+      effect(() => {
+        const dropped = this.droppedEdges();
+        untracked(() => this.warnDropped(dropped));
+      });
+      effect(() => {
+        if (!this.scene()) return;
+        afterNextRender(() => this.warnOverflow(), { injector: this.injector });
+      });
+    }
+
     // Fit once the first layout and the viewport size are both known.
     effect(() => {
       const scene = this.scene();
@@ -373,6 +564,7 @@ export class CxGraphComponent {
       untracked(() => {
         this.fitted = true;
         this.resetView();
+        this.tryCentre();
         setTimeout(() => this.animate.set(true), 60);
       });
     });
@@ -399,7 +591,12 @@ export class CxGraphComponent {
       onCleanup(() => ro.disconnect());
     });
 
-    this.destroyRef.onDestroy(() => clearTimeout(this.hoverTimer));
+    this.destroyRef.onDestroy(() => {
+      for (const t of [this.hoverTimer, this.glideTimer, this.moveTimer, this.sourceTimer, this.recentTimer]) {
+        clearTimeout(t);
+      }
+      this.settleReveal(false);
+    });
   }
 
   private readonly destroyRef = inject(DestroyRef);
@@ -407,7 +604,7 @@ export class CxGraphComponent {
   // ------------------------------------------------------------------ view models
 
   private typeOf(kind: string, types: Record<string, CxNodeType<any>>): CxNodeType<any> {
-    const type = types[kind];
+    const type = types[kind] ?? this.nodeFallback();
     if (type) return type;
     if (isDevMode() && !this.warned.has(kind)) {
       this.warned.add(kind);
@@ -424,7 +621,37 @@ export class CxGraphComponent {
     return v.role === 'group' && v.expanded && v.totalChildren > 0;
   }
 
-  private layoutNode(v: CxViewNode, types: Record<string, CxNodeType<any>>): CxLayoutNode {
+  /** Legend name of an edge kind. An undeclared kind shows its own name, whatever the default type says. */
+  private edgeLabel(kind: string, types: Record<string, CxEdgeType>): string {
+    return types[kind]?.label ?? cxHumanize(kind);
+  }
+
+  private titleOf(node: CxNode, types: Record<string, CxNodeType<any>>): string {
+    return (types[node.kind] ?? this.nodeFallback())?.title?.(node) ?? node.label ?? node.id;
+  }
+
+  private titleLines(type: CxNodeType<any>): number {
+    return Math.max(1, Math.round(type.titleLines ?? (type.mono ? 1 : 2)));
+  }
+
+  private subtitleLines(type: CxNodeType<any>): number {
+    return Math.max(1, Math.round(type.subtitleLines ?? 1));
+  }
+
+  /**
+   * The box of a leaf whose type sets no size. It follows what the type
+   * declares: the title lines, and the subtitle when this node has one.
+   */
+  private contentSize(node: CxNode, type: CxNodeType<any>, custom: boolean): { width: number; height: number } {
+    const base = type.mono ? MONO_SIZE : DEFAULT_SIZE;
+    if (custom) return base;
+    const lines = this.titleLines(type);
+    let height = base.height + (lines - (type.mono ? 1 : 2)) * (type.emphasis ? 19 : 17);
+    if (type.subtitle?.(node)) height += 4 + 16 * this.subtitleLines(type);
+    return height === base.height ? base : { width: base.width, height };
+  }
+
+  private layoutNode(v: CxViewNode, types: Record<string, CxNodeType<any>>, custom: ReadonlySet<string>): CxLayoutNode {
     let size = DEFAULT_SIZE;
     let container = false;
     if (v.role === 'more') {
@@ -435,9 +662,9 @@ export class CxGraphComponent {
     } else if (v.role === 'group' && v.totalChildren > 0) {
       size = GROUP_SIZE;
     } else {
-      const type = types[v.node.kind] ?? {};
+      const type = types[v.node.kind] ?? this.nodeFallback() ?? {};
       const own = typeof type.size === 'function' ? type.size(v.node) : type.size;
-      size = own ?? (type.mono ? MONO_SIZE : DEFAULT_SIZE);
+      size = own ?? this.contentSize(v.node, type, custom.has(v.node.kind) || custom.has(''));
     }
     return { id: v.id, parent: v.parent, width: size.width, height: size.height, container };
   }
@@ -493,6 +720,7 @@ export class CxGraphComponent {
         `transform:translate(${rect.x}px,${rect.y}px);width:${rect.width}px;height:${rect.height}px;` +
         `--cx-t-tint:${toneVar(chip.tone, 'tint')};--cx-t-text:${toneVar(chip.tone, 'text')};` +
         `--cx-t-line:${toneVar(tone, 'line')};` +
+        `--cx-title-lines:${this.titleLines(type)};--cx-sub-lines:${this.subtitleLines(type)};` +
         (fill ? `--cx-t-fill:${toneVar(fill, 'tint')};` : '');
 
       out.push({
@@ -520,7 +748,7 @@ export class CxGraphComponent {
         noun,
         summaryParts: parts,
         summaryText,
-        ctx: { $implicit: node, node, type, status },
+        ctx: { $implicit: node, node, type, status, fields: [] },
         body: role === 'node' ? (bodies.get(node.kind) ?? bodies.get('')) : undefined,
       });
     }
@@ -564,6 +792,7 @@ export class CxGraphComponent {
     const scene = this.scene();
     if (!scene) return [];
     const types = this.allEdgeTypes();
+    const fallback = this.edgeFallback();
     const horizontal = this.direction() === 'RIGHT';
 
     // Edges that join the same two nodes are drawn side by side.
@@ -579,7 +808,7 @@ export class CxGraphComponent {
     for (const e of scene.view.edges) {
       const route = scene.layout.edges.get(e.id);
       if (!route) continue;
-      const type = types[e.kind] ?? {};
+      const type = types[e.kind] ?? fallback;
       const key = e.from < e.to ? e.from + '\u0000' + e.to : e.to + '\u0000' + e.from;
       const lane = lanes.get(key)!;
       const offset = (lane.indexOf(e.id) - (lane.length - 1) / 2) * 9;
@@ -597,6 +826,7 @@ export class CxGraphComponent {
         width: type.width ?? 1.5,
         dash: type.dash?.length ? type.dash.join(' ') : null,
         badge: badge || undefined,
+        count: e.count,
       });
     }
     // Nudge badges apart where several edges share a stretch of path.
@@ -647,7 +877,7 @@ export class CxGraphComponent {
     const types = this.allNodeTypes();
     const result = new Map<string, number>();
     for (const n of this.allNodes()) {
-      const type = types[n.kind] ?? {};
+      const type = types[n.kind] ?? this.nodeFallback() ?? {};
       const kindLabel = typeof type.label === 'function' ? type.label(n) : (type.label ?? cxHumanize(n.kind));
       const hay = [type.title?.(n) ?? n.label ?? '', kindLabel, n.kind, type.ref?.(n) ?? '', n.id].join(' ');
       if (!hay.toLowerCase().includes(q)) continue;
@@ -748,9 +978,11 @@ export class CxGraphComponent {
     const vm = id ? this.vmById().get(id) : undefined;
     if (!vm || !scene || vm.role === 'more' || this.panning()) return null;
     const hooks = this.hooks();
-    const details = new Map(this.detailTemplates().map((d) => [d.kind(), d.template] as const));
-    const detail = details.get(vm.node.kind) ?? details.get('');
-    const fields = detail ? [] : (vm.type.detail?.(vm.node) ?? hooks.detail?.(vm.node) ?? []);
+    const details = new Map(this.detailTemplates().map((d) => [d.kind(), d] as const));
+    const custom = details.get(vm.node.kind) ?? details.get('');
+    const detail = custom?.template;
+    const own = vm.type.detail?.(vm.node) ?? hooks.detail?.(vm.node) ?? [];
+    const fields = custom && custom.mode() !== 'append' ? [] : own;
     const text = this.text();
     const actions: CxAction[] = [];
     if (vm.role === 'group') {
@@ -761,12 +993,36 @@ export class CxGraphComponent {
     // Relations count every edge that crosses the node's boundary.
     let incoming = 0;
     let outgoing = 0;
+    const list = this.cardRelations() === 'list' ? new Map<string, RelationVm>() : null;
+    const isRendered = this.kindFlags().isRendered;
+    const byId = this.hierarchy().byId;
+    const nodeTypes = this.allNodeTypes();
+    const edgeTypes = this.allEdgeTypes();
     for (const e of this.allEdges()) {
-      if (this.hiddenEdgeKinds().has(e.kind)) continue;
+      if (this.hiddenEdgeKinds().has(e.kind) || !isRendered(e.kind)) continue;
       const from = this.inside(e.from, vm.node.id);
       const to = this.inside(e.to, vm.node.id);
-      if (to && !from) incoming++;
-      if (from && !to) outgoing++;
+      if (from === to) continue;
+      if (to) incoming++;
+      else outgoing++;
+      const other = byId.get(to ? e.from : e.to);
+      if (!list || !other) continue;
+      const key = (to ? 'in' : 'out') + '\u0000' + e.kind + '\u0000' + other.id;
+      const hit = list.get(key);
+      if (hit) {
+        hit.count++;
+        continue;
+      }
+      const type = edgeTypes[e.kind] ?? this.edgeFallback();
+      const kind = this.edgeLabel(e.kind, edgeTypes);
+      const title = this.titleOf(other, nodeTypes);
+      list.set(key, {
+        key,
+        id: other.id,
+        text: to ? text.relationIn(kind, title) : text.relationOut(kind, title),
+        count: 1,
+        color: toneVar(type.tone ?? 'basic', 'line'),
+      });
     }
 
     const k = this.zoom();
@@ -797,8 +1053,56 @@ export class CxGraphComponent {
       actions,
       incoming,
       outgoing,
+      relations: list ? [...list.values()] : null,
+      ctx: { ...vm.ctx, fields: own },
     };
   });
+
+  /** The list behind an edge badge: every source edge it stands for. */
+  protected readonly edgeList = computed<EdgeListVm | null>(() => {
+    const id = this.openEdge();
+    const scene = this.scene();
+    const edge = id ? scene?.view.edges.find((e) => e.id === id) : undefined;
+    const vm = id ? this.edgeVms().find((e) => e.id === id) : undefined;
+    if (!scene || !edge || !vm) return null;
+    const byId = this.hierarchy().byId;
+    const nodeTypes = this.allNodeTypes();
+    const items = edge.edges.map((e) => ({
+      edge: e,
+      from: this.titleOf(byId.get(e.from)!, nodeTypes),
+      to: this.titleOf(byId.get(e.to)!, nodeTypes),
+      // Go to the end that is folded away. When both are on screen, to the target.
+      target: scene.view.rep.get(e.to) !== e.to || scene.view.rep.get(e.from) === e.from ? e.to : e.from,
+    }));
+    const size = this.size();
+    const width = Math.min(300, Math.max(180, size.width - 16));
+    const height = Math.min(260, 44 + items.length * 34);
+    const x = vm.mid.x * this.zoom() + this.tx() - width / 2;
+    const y = vm.mid.y * this.zoom() + this.ty() + 14;
+    return {
+      id: edge.id,
+      kind: edge.kind,
+      kindLabel: this.edgeLabel(edge.kind, this.allEdgeTypes()),
+      color: vm.color,
+      x: Math.max(8, Math.min(size.width - width - 8, x)),
+      y: y + height > size.height - 8 ? Math.max(8, y - 28 - height) : y,
+      items,
+    };
+  });
+
+  /**
+   * True while the user works with the graph: a pointer is down, the view is
+   * being panned or zoomed, or a card or an edge list is open.
+   */
+  readonly interacting = computed(
+    () =>
+      this.panning() ||
+      this.pressed() ||
+      this.recent() ||
+      this.hover() !== null ||
+      this.pinnedId() !== null ||
+      this.openEdge() !== null,
+  );
 
   private inside(id: string, ancestor: string): boolean {
     const byId = this.hierarchy().byId;
@@ -813,13 +1117,23 @@ export class CxGraphComponent {
 
   // ------------------------------------------------------------------ legend and minimap
 
+  protected readonly legendShown = computed(() => this.legend() && this.legendOpen() && this.vms().length > 0);
+
+  /** The part of the canvas that an open overlay legend covers. */
+  private readonly insets = computed(() => {
+    const side = this.legendPosition();
+    if (side === 'side' || !this.legendShown() || this.size().width < LEGEND_COLUMN * 3) return NO_INSETS;
+    return side === 'overlay-right' ? { left: 0, right: LEGEND_COLUMN } : { left: LEGEND_COLUMN, right: 0 };
+  });
+
   protected readonly legendNodes = computed(() => {
     const types = this.allNodeTypes();
+    const fallback = this.nodeFallback() ?? {};
     const kinds = [...new Set(this.allNodes().map((n) => n.kind))];
     return kinds
-      .filter((k) => !types[k]?.hideInLegend)
+      .filter((k) => !(types[k] ?? fallback).hideInLegend)
       .map((k) => {
-        const type = types[k] ?? {};
+        const type = types[k] ?? fallback;
         return { key: k, icon: type.icon, label: typeof type.label === 'string' ? type.label : cxHumanize(k) };
       });
   });
@@ -827,14 +1141,15 @@ export class CxGraphComponent {
   protected readonly legendEdges = computed(() => {
     const types = this.allEdgeTypes();
     const hidden = this.hiddenEdgeKinds();
+    const fallback = this.edgeFallback();
     const kinds = [...new Set(this.allEdges().map((e) => e.kind))];
     return kinds
-      .filter((k) => !types[k]?.hideInLegend)
+      .filter((k) => !(types[k] ?? fallback).hideInLegend && (types[k] ?? fallback).render !== false)
       .map((k) => {
-        const type = types[k] ?? {};
+        const type = types[k] ?? fallback;
         return {
           key: k,
-          label: type.label ?? cxHumanize(k),
+          label: this.edgeLabel(k, types),
           color: toneVar(type.tone ?? 'basic', 'line'),
           width: type.width ?? 1.5,
           dash: type.dash?.length ? type.dash.join(' ') : null,
@@ -880,25 +1195,91 @@ export class CxGraphComponent {
 
   // ------------------------------------------------------------------ layout bookkeeping
 
-  private commit(scene: Scene): void {
+  private commit(scene: Scene, preserved = false): void {
+    const old = this.scene();
+    // A stable relayout keeps the view on the node nearest its centre.
+    if (preserved && !this.anchor && old && this.fitted) this.holdNearest(old, scene);
     this.scene.set(scene);
     const k = this.zoom();
+    let moved = false;
     if (this.anchor) {
       const rect = scene.layout.nodes.get(this.anchor.id);
       if (rect) {
         this.tx.set(this.anchor.x - rect.x * k);
         this.ty.set(this.anchor.y - rect.y * k);
+        moved = true;
       }
       this.anchor = null;
     }
-    if (this.centreOn) {
-      const rep = scene.view.rep.get(this.centreOn);
-      const rect = rep ? scene.layout.nodes.get(rep) : undefined;
-      if (rect && rep === this.centreOn) {
-        this.centreRect(rect);
-        this.centreOn = null;
+    if (this.opened) {
+      const v = scene.view.byId.get(this.opened);
+      const rect = scene.layout.nodes.get(this.opened);
+      const mode = this.revealOnExpand();
+      if (v?.expanded && rect && mode !== 'none') moved = this.showBox(rect, mode === 'fit-group') || moved;
+      this.opened = null;
+    }
+    if (moved) this.glide();
+    this.tryCentre();
+  }
+
+  /** Picks the node nearest the centre of the view that is in both layouts, and holds it. */
+  private holdNearest(old: Scene, next: Scene): void {
+    const k = this.zoom();
+    const size = this.size();
+    const cx = (size.width / 2 - this.tx()) / k;
+    const cy = (size.height / 2 - this.ty()) / k;
+    let best: string | null = null;
+    let bestDist = Infinity;
+    for (const [id, r] of old.layout.nodes) {
+      if (!next.layout.nodes.has(id) || old.view.byId.get(id)?.expanded) continue;
+      const dist = Math.abs(r.x + r.width / 2 - cx) + Math.abs(r.y + r.height / 2 - cy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = id;
       }
     }
+    if (best) this.holdStill(best);
+  }
+
+  /** Pans, and zooms out when asked, until a box is in view. Returns true when the view moved. */
+  private showBox(rect: CxRect, zoomToFit: boolean): boolean {
+    const size = this.size();
+    if (!size.width || !size.height) return false;
+    const pad = 24;
+    const inset = this.insets();
+    const lo = { x: inset.left + pad, y: pad };
+    const hi = { x: size.width - inset.right - pad, y: size.height - pad };
+    let k = this.zoom();
+    let tx = this.tx();
+    let ty = this.ty();
+    if (zoomToFit) {
+      const fit = Math.min((hi.x - lo.x) / rect.width, (hi.y - lo.y) / rect.height);
+      const next = Math.max(this.minZoom(), Math.min(k, fit));
+      if (next < k) {
+        // Zoom around the box's corner, so the header stays put.
+        tx += rect.x * (k - next);
+        ty += rect.y * (k - next);
+        k = next;
+      }
+    }
+    // A box larger than the view shows its start. A smaller one moves just far enough.
+    const shift = (start: number, length: number, min: number, max: number) =>
+      length > max - min || start < min ? min - start : start + length > max ? max - start - length : 0;
+    tx += shift(rect.x * k + tx, rect.width * k, lo.x, hi.x);
+    ty += shift(rect.y * k + ty, rect.height * k, lo.y, hi.y);
+    if (k === this.zoom() && tx === this.tx() && ty === this.ty()) return false;
+    this.zoom.set(k);
+    this.tx.set(tx);
+    this.ty.set(ty);
+    return true;
+  }
+
+  /** Lets the view move with the same animation as the nodes, so they move as one. */
+  private glide(): void {
+    if (!this.animate()) return;
+    this.gliding.set(true);
+    clearTimeout(this.glideTimer);
+    this.glideTimer = setTimeout(() => this.gliding.set(false), 260);
   }
 
   private centreRect(rect: CxRect): void {
@@ -931,14 +1312,14 @@ export class CxGraphComponent {
     const size = this.size();
     if (!size.width || !size.height) return;
     const pad = 32;
-    const k = Math.max(
-      floor,
-      Math.min(1, (size.width - pad * 2) / world.width, (size.height - pad * 2) / world.height),
-    );
+    // Leave the column under an open overlay legend free.
+    const inset = this.insets();
+    const free = size.width - inset.left - inset.right;
+    const k = Math.max(floor, Math.min(1, (free - pad * 2) / world.width, (size.height - pad * 2) / world.height));
     const w = world.width * k;
     const h = world.height * k;
     this.zoom.set(k);
-    this.tx.set(w <= size.width - pad * 2 ? (size.width - w) / 2 : pad);
+    this.tx.set(inset.left + (w <= free - pad * 2 ? (free - w) / 2 : pad));
     this.ty.set(h <= size.height - pad * 2 ? (size.height - h) / 2 : pad);
   }
 
@@ -985,6 +1366,7 @@ export class CxGraphComponent {
       if (!allowed) return false;
     }
     this.holdStill(id);
+    if (next) this.opened = id;
     const set = new Set(this.expandedSet());
     if (next) set.add(id);
     else set.delete(id);
@@ -1001,11 +1383,34 @@ export class CxGraphComponent {
     this.shown.set(map);
   }
 
-  /** Opens every group around a node, pins it and brings it to the centre. */
-  reveal(id: string): void {
+  /**
+   * Opens every group around a node, pins it and brings it to the centre.
+   * It also works while the graph is hidden or the node has not arrived yet:
+   * the request then waits for a canvas with a size, or for up to five
+   * seconds for the node. Resolves to true once the node is centred, and to
+   * false when the wait ran out or another `reveal` took over.
+   */
+  reveal(id: string): Promise<boolean> {
+    this.settleReveal(false);
+    return new Promise<boolean>((resolve) => {
+      const pending: PendingReveal = { id, resolve, started: false };
+      this.pendingReveal = pending;
+      if (!this.startReveal()) {
+        pending.timer = setTimeout(() => this.pendingReveal === pending && this.settleReveal(false), REVEAL_WAIT);
+      }
+    });
+  }
+
+  /** Opens the groups around the pending node, once the node is known. */
+  private startReveal(): boolean {
+    const pending = this.pendingReveal;
+    if (!pending || pending.started) return !!pending;
+    const id = pending.id;
     const nodes = this.allNodes();
     const h = this.hierarchy();
-    if (!h.byId.has(id)) return;
+    if (!h.byId.has(id)) return false;
+    pending.started = true;
+    clearTimeout(pending.timer);
     const chain = ancestorsOf(nodes, id);
     const set = new Set(this.expandedSet());
     const shown = new Map(this.shown());
@@ -1017,18 +1422,115 @@ export class CxGraphComponent {
       if (index >= have) shown.set(parent, index + 1);
       child = parent;
     }
-    this.centreOn = id;
     this.shown.set(shown);
     this.expanded.set(set);
     this.selected.set(id);
     this.active.set(id);
     // When nothing had to open, the layout does not run again.
+    this.tryCentre();
+    return true;
+  }
+
+  /** Centres the pending node as soon as it is on screen and the canvas has a size. */
+  private tryCentre(): void {
+    const pending = this.pendingReveal;
+    const size = this.size();
+    if (!pending?.started || !this.fitted || !size.width || !size.height) return;
     const scene = this.scene();
-    const rect = scene?.view.rep.get(id) === id ? scene.layout.nodes.get(id) : undefined;
-    if (rect) {
-      this.centreRect(rect);
-      this.centreOn = null;
+    const rect = scene?.view.rep.get(pending.id) === pending.id ? scene.layout.nodes.get(pending.id) : undefined;
+    if (!rect) return;
+    this.centreRect(rect);
+    this.glide();
+    this.settleReveal(true);
+  }
+
+  private settleReveal(done: boolean): void {
+    const pending = this.pendingReveal;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pendingReveal = null;
+    pending.resolve(done);
+  }
+
+  // ------------------------------------------------------------------ dev-mode checks
+
+  private warnDropped(dropped: readonly CxDroppedEdge[]): void {
+    for (const reason of ['unknown-end', 'ancestor', 'self'] as const) {
+      if (this.warnedDropped.has(reason)) continue;
+      const hits = dropped.filter((d) => d.reason === reason);
+      if (!hits.length) continue;
+      this.warnedDropped.add(reason);
+      const why = {
+        'unknown-end': 'an end that is not a node',
+        ancestor: 'one end inside the other',
+        self: 'the same node at both ends',
+      }[reason];
+      const sample = hits.slice(0, 3).map((d) => d.edge.id ?? `${d.edge.from} -> ${d.edge.to}`);
+      console.warn(
+        `cx-graph: ${hits.length} edge(s) with ${why} are not drawn, for example ${sample.join(', ')}. ` +
+          'See droppedEdges() for the full list.',
+      );
     }
+  }
+
+  private warnOverflow(): void {
+    for (const el of this.host.nativeElement.querySelectorAll<HTMLElement>('.cx-node')) {
+      const kind = el.dataset['cxKind'] ?? '';
+      if (this.warnedOverflow.has(kind) || el.scrollHeight <= el.clientHeight + 1) continue;
+      this.warnedOverflow.add(kind);
+      console.warn(
+        `cx-graph: the content of "${kind}" nodes is ${el.scrollHeight}px high but the box is ${el.clientHeight}px. ` +
+          'Set `size` on the node type, or lower `titleLines`.',
+      );
+    }
+  }
+
+  // ------------------------------------------------------------------ edge badges
+
+  protected onBadgeClick(e: EdgeVm): void {
+    if (this.suppressClick) return;
+    const edge = this.scene()?.view.edges.find((v) => v.id === e.id);
+    if (!edge) return;
+    const open = this.openEdge() !== e.id;
+    this.openEdge.set(open ? e.id : null);
+    this.cxEdgeClick.emit({ edges: [...edge.edges], kind: edge.kind });
+    if (!open) return;
+    afterNextRender(
+      () => this.host.nativeElement.querySelector<HTMLElement>('.cx-edge-list__item')?.focus({ preventScroll: true }),
+      { injector: this.injector },
+    );
+  }
+
+  protected pickEdge(list: EdgeListVm, item: EdgeListVm['items'][number]): void {
+    this.openEdge.set(null);
+    this.cxEdgeClick.emit({ edges: [item.edge], kind: list.kind });
+    void this.reveal(item.target);
+  }
+
+  protected closeEdgeList(): void {
+    const id = this.openEdge();
+    if (!id) return;
+    this.openEdge.set(null);
+    for (const el of this.host.nativeElement.querySelectorAll<HTMLElement>('.cx-edge__badge')) {
+      if (el.dataset['cxEdge'] === id) el.focus({ preventScroll: true });
+    }
+  }
+
+  protected showRelation(id: string): void {
+    void this.reveal(id);
+  }
+
+  /** Marks what follows as the user's doing, for `cxViewportChange` and `interacting`. */
+  protected byUser(): void {
+    this.moveSource = 'user';
+    clearTimeout(this.sourceTimer);
+    // When nothing moved after all, the mark must not stick to a later move.
+    this.sourceTimer = setTimeout(() => {
+      if (!this.moveTimer) this.moveSource = 'api';
+    }, 200);
+    this.recent.set(true);
+    clearTimeout(this.recentTimer);
+    this.recentTimer = setTimeout(() => this.recent.set(false), 600);
   }
 
   // ------------------------------------------------------------------ lazy children
@@ -1131,14 +1633,22 @@ export class CxGraphComponent {
   protected onKey(event: KeyboardEvent): void {
     if ((event.target as HTMLElement).tagName === 'INPUT') return;
     if (event.key === 'Escape') {
+      if (this.openEdge()) {
+        event.stopPropagation();
+        this.closeEdgeList();
+        return;
+      }
       if (this.selected() || this.hover()) event.stopPropagation();
       this.selected.set(null);
       this.hover.set(null);
     } else if (event.key === '+' || event.key === '=') {
+      this.byUser();
       this.zoomIn();
     } else if (event.key === '-') {
+      this.byUser();
       this.zoomOut();
     } else if (event.key === '0') {
+      this.byUser();
       this.fit();
     }
   }
@@ -1227,8 +1737,9 @@ export class CxGraphComponent {
 
   protected onPointerDown(event: PointerEvent): void {
     const target = event.target as HTMLElement;
-    if (event.button !== 0 || target.closest('.cx-card, .cx-legend, .cx-minimap')) return;
+    if (event.button !== 0 || target.closest('.cx-card, .cx-legend, .cx-minimap, .cx-edge-list')) return;
     this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    this.pressed.set(true);
     if (this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
       this.pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom: this.zoom() };
@@ -1239,7 +1750,7 @@ export class CxGraphComponent {
       tx: this.tx(),
       ty: this.ty(),
       moved: false,
-      onNode: !!target.closest('[data-cx-id], .cx-group__toggle'),
+      onNode: !!target.closest('[data-cx-id], .cx-group__toggle, .cx-edge__badge'),
     };
   }
 
@@ -1249,6 +1760,7 @@ export class CxGraphComponent {
     if (this.pinch && this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
       const mid = this.local({ clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 });
+      this.byUser();
       this.zoomAt((this.pinch.zoom * Math.hypot(a.x - b.x, a.y - b.y)) / this.pinch.dist, mid);
       if (this.drag) this.drag.moved = true;
       return;
@@ -1269,6 +1781,7 @@ export class CxGraphComponent {
         // The pointer is already gone. Panning still works without capture.
       }
     }
+    this.byUser();
     this.tx.set(drag.tx + dx);
     this.ty.set(drag.ty + dy);
   }
@@ -1284,6 +1797,7 @@ export class CxGraphComponent {
       return;
     }
     this.drag = null;
+    this.pressed.set(false);
     if (!drag) return;
     if (drag.moved) {
       this.panning.set(false);
@@ -1291,14 +1805,19 @@ export class CxGraphComponent {
       setTimeout(() => (this.suppressClick = false));
     } else if (!drag.onNode) {
       this.selected.set(null);
+      this.openEdge.set(null);
+      const point = this.local(event);
+      const k = this.zoom();
+      this.cxBackgroundClick.emit({ point, world: { x: (point.x - this.tx()) / k, y: (point.y - this.ty()) / k } });
     }
   }
 
   protected onWheel(event: WheelEvent): void {
-    if ((event.target as HTMLElement).closest('.cx-card, .cx-legend')) return;
+    if ((event.target as HTMLElement).closest('.cx-card, .cx-legend, .cx-edge-list')) return;
     const zoom = event.ctrlKey || event.metaKey || this.wheel() === 'zoom';
     if (!zoom && this.wheel() === 'none') return;
     event.preventDefault();
+    this.byUser();
     const unit = event.deltaMode === 1 ? 16 : 1;
     if (zoom) {
       this.zoomAt(this.zoom() * Math.exp(-event.deltaY * unit * 0.01), this.local(event));
@@ -1316,6 +1835,7 @@ export class CxGraphComponent {
     const wx = (event.clientX - box.left - mini.ox) / mini.scale;
     const wy = (event.clientY - box.top - mini.oy) / mini.scale;
     const size = this.size();
+    this.byUser();
     this.tx.set(size.width / 2 - wx * this.zoom());
     this.ty.set(size.height / 2 - wy * this.zoom());
   }

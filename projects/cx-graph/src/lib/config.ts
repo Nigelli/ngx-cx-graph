@@ -7,6 +7,10 @@ export interface CxGraphConfig {
   nodeTypes?: Record<string, CxNodeType<any>>;
   /** Edge types keyed by `edge.kind`. */
   edgeTypes?: Record<string, CxEdgeType>;
+  /** Type for node kinds that have no entry in `nodeTypes`. */
+  defaultNodeType?: CxNodeType<any>;
+  /** Type for edge kinds that have no entry in `edgeTypes`. */
+  defaultEdgeType?: CxEdgeType;
   /** Extra icons: name to SVG path data on a 24 by 24 grid. */
   icons?: Record<string, string>;
   /** Layout engine. Defaults to the built-in layered layout. */
@@ -75,6 +79,9 @@ export const CX_DEFAULT_LABELS: CxGraphLabels = {
   outgoing: (count) => `${count} outgoing`,
   showing: (visible, total) => `Showing ${visible} of ${total}`,
   matches: (count) => (count === 1 ? '1 match' : `${count} matches`),
+  showEdges: (count) => (count === 1 ? 'Show this edge' : `Show these ${count} edges`),
+  relationIn: (kind, title) => `${kind} from ${title}`,
+  relationOut: (kind, title) => `${kind} to ${title}`,
 };
 
 /** "tool_call" becomes "Tool call", "net.host" becomes "Host". */

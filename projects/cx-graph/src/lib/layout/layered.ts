@@ -23,6 +23,12 @@ export function cxLayeredLayout(overrides: Partial<Omit<CxLayoutOptions, 'direct
 
 const ROOT = '\u0000root';
 
+/** Where a member was in the layout to preserve, relative to its scope. */
+interface Was extends CxPoint {
+  w: number;
+  h: number;
+}
+
 interface Pair {
   key: string;
   from: string;
@@ -91,6 +97,22 @@ export function layeredLayout(input: CxLayoutInput): CxLayoutResult {
     edgePair.set(e.id, { scope, key });
   }
 
+  // Where the members of a scope were, relative to the scope, in the layout to preserve.
+  const before = (scope: string, list: CxLayoutNode[]): Map<string, Was> | undefined => {
+    const prev = input.previous;
+    if (!prev?.size) return undefined;
+    const box = scope === ROOT ? { x: 0, y: 0 } : prev.get(scope);
+    if (!box) return undefined;
+    const ox = scope === ROOT ? 0 : box.x + opt.padding.left;
+    const oy = scope === ROOT ? 0 : box.y + opt.padding.top;
+    const out = new Map<string, Was>();
+    for (const n of list) {
+      const r = prev.get(n.id);
+      if (r) out.set(n.id, { x: r.x - ox, y: r.y - oy, w: r.width, h: r.height });
+    }
+    return out.size ? out : undefined;
+  };
+
   const sizes = new Map<string, { width: number; height: number }>();
   const scopes = new Map<string, ScopeResult>();
   const solve = (scope: string): ScopeResult => {
@@ -107,7 +129,7 @@ export function layeredLayout(input: CxLayoutInput): CxLayoutResult {
       sizes.set(n.id, size);
       return { id: n.id, w: size.width, h: size.height };
     });
-    const result = layoutScope(items, [...(scopePairs.get(scope)?.values() ?? [])], opt);
+    const result = layoutScope(items, [...(scopePairs.get(scope)?.values() ?? [])], opt, before(scope, list));
     scopes.set(scope, result);
     return result;
   };
@@ -192,7 +214,12 @@ function port(r: CxRect, side: CxSide): CxPoint {
 }
 
 /** Lays out the direct members of one scope. Positions are relative to the scope. */
-function layoutScope(items: { id: string; w: number; h: number }[], pairs: Pair[], opt: CxLayoutOptions): ScopeResult {
+function layoutScope(
+  items: { id: string; w: number; h: number }[],
+  pairs: Pair[],
+  opt: CxLayoutOptions,
+  before?: Map<string, Was>,
+): ScopeResult {
   const real = items.length;
   const result: ScopeResult = { pos: new Map(), routes: new Map(), width: 0, height: 0 };
   if (!real) return result;
@@ -203,6 +230,25 @@ function layoutScope(items: { id: string; w: number; h: number }[], pairs: Pair[
   const c: number[] = items.map((it) => (horizontal ? it.h : it.w));
   const index = new Map(items.map((it, i) => [it.id, i] as const));
   const layer: number[] = new Array(real).fill(0);
+  // Where each member was, along and across the layers. Undefined for new members.
+  const wasMain: (number | undefined)[] = items.map((it) => {
+    const p = before?.get(it.id);
+    return p ? (horizontal ? p.x : p.y) : undefined;
+  });
+  const wasCross: (number | undefined)[] = items.map((it) => {
+    const p = before?.get(it.id);
+    return p ? (horizontal ? p.y : p.x) : undefined;
+  });
+  const stable = !!before;
+  // Members are pinned to where they were, and a member that grew pushes its
+  // neighbours only as far as it must. When a member shrank, pinning would
+  // leave a hole, so the order is kept and the scope is packed again.
+  const pin =
+    stable &&
+    items.every((it) => {
+      const p = before.get(it.id);
+      return !p || (it.w > p.w - 0.5 && it.h > p.h - 0.5);
+    });
 
   interface Link {
     u: number;
@@ -222,7 +268,15 @@ function layoutScope(items: { id: string; w: number; h: number }[], pairs: Pair[
   if (!links.length) {
     const extent = c.reduce((sum, v) => sum + v, 0) + opt.nodeGap * (real - 1);
     const columns = Math.max(1, Math.min(real, Math.ceil(extent / Math.max(1, opt.wrapAt))));
-    const perLayer = Math.ceil(real / columns);
+    let perLayer = Math.ceil(real / columns);
+    if (stable) {
+      // Keep the grid that is on screen: members stay in their cells and new ones fill on.
+      const mains = wasMain.filter((v): v is number => v !== undefined);
+      const first = Math.min(...mains);
+      const inFirst = mains.filter((v) => Math.abs(v - first) < 0.5).length;
+      const wrapped = mains.some((v) => Math.abs(v - first) >= 0.5);
+      perLayer = wrapped ? inFirst : Math.max(perLayer, inFirst);
+    }
     for (let i = 0; i < real; i++) layer[i] = Math.floor(i / perLayer);
   } else {
     breakCycles(real, links);
@@ -266,7 +320,10 @@ function layoutScope(items: { id: string; w: number; h: number }[], pairs: Pair[
   const reindex = (k: number) => layers[k].forEach((i, j) => (ord[i] = j));
   for (let k = 0; k < layerCount; k++) reindex(k);
 
-  if (links.length) orderLayers(layers, ord, up, down, reindex);
+  if (links.length) {
+    if (stable) keepOrder(layers, real, wasCross, c, up, down, reindex);
+    else orderLayers(layers, ord, up, down, reindex);
+  }
 
   // Cross-axis coordinates.
   const gap = (a: number, b: number) =>
@@ -284,6 +341,13 @@ function layoutScope(items: { id: string; w: number; h: number }[], pairs: Pair[
     const target: number[] = [];
     const weight: number[] = [];
     for (const i of row) {
+      const was = pin && i < real ? wasCross[i] : undefined;
+      if (was !== undefined) {
+        // A member that was on screen stays where it was, unless the gaps forbid it.
+        target.push(was);
+        weight.push(1e9);
+        continue;
+      }
       const ns = neighbours(i);
       if (!ns.length) {
         target.push(pos[i]);
@@ -471,6 +535,53 @@ function orderLayers(
   }
   saved.forEach((row, k) => {
     layers[k] = row;
+    reindex(k);
+  });
+}
+
+/**
+ * The order for a stable layout: members keep the order they had on screen,
+ * and new members and edge lanes go next to what they connect to.
+ */
+function keepOrder(
+  layers: number[][],
+  real: number,
+  wasCross: (number | undefined)[],
+  size: number[],
+  up: { j: number; w: number }[][],
+  down: { j: number; w: number }[][],
+  reindex: (k: number) => void,
+): void {
+  const key = new Map<number, number>();
+  for (let i = 0; i < real; i++) {
+    const was = wasCross[i];
+    if (was !== undefined) key.set(i, was + size[i] / 2);
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    let open = false;
+    for (const row of layers) {
+      for (const i of row) {
+        if (key.has(i)) continue;
+        let sum = 0;
+        let w = 0;
+        for (const n of up[i].concat(down[i])) {
+          const k = key.get(n.j);
+          if (k === undefined) continue;
+          sum += k * n.w;
+          w += n.w;
+        }
+        if (w) key.set(i, sum / w);
+        else open = true;
+      }
+    }
+    if (!open) break;
+  }
+  layers.forEach((row, k) => {
+    // Whatever is still unplaced goes after the rest, in input order.
+    let end = Math.max(0, ...row.map((i) => key.get(i) ?? 0));
+    for (const i of row) if (!key.has(i)) key.set(i, (end += 1));
+    const at = new Map(row.map((i, j) => [i, j] as const));
+    row.sort((a, b) => key.get(a)! - key.get(b)! || at.get(a)! - at.get(b)!);
     reindex(k);
   });
 }

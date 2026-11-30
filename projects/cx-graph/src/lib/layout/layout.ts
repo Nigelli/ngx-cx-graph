@@ -59,6 +59,13 @@ export interface CxLayoutInput {
   nodes: CxLayoutNode[];
   edges: CxLayoutEdge[];
   options: CxLayoutOptions;
+  /**
+   * The rectangles of the layout that is on screen now. It is set when the
+   * graph asks for a stable layout (`layoutStability="preserve"`). An engine
+   * should then keep nodes that are in it where they were, as far as the new
+   * graph allows. An engine may ignore it.
+   */
+  previous?: ReadonlyMap<string, CxRect>;
 }
 
 export interface CxEdgeRoute {

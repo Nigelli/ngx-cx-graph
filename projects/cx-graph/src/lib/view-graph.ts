@@ -1,4 +1,4 @@
-import { CxEdge, CxNode } from './model';
+import { CxDroppedEdge, CxEdge, CxNode } from './model';
 
 /**
  * Pure functions that turn the full graph plus the expand state into the
@@ -41,10 +41,15 @@ export interface CxViewEdge {
 export interface CxViewGraph {
   nodes: CxViewNode[];
   byId: Map<string, CxViewNode>;
+  /** The edges that are drawn. */
   edges: CxViewEdge[];
+  /** Edges of kinds with `render: false`: part of the layout, never drawn. */
+  layoutEdges: CxViewEdge[];
+  /** Input edges that are not on screen because of what they join. */
+  dropped: CxDroppedEdge[];
   /** Maps every source node id to the visible node that stands for it. */
   rep: Map<string, string>;
-  /** Source edges per source node id, ignoring hidden kinds. */
+  /** Source edges per source node id, ignoring hidden and undrawn kinds. */
   degree: Map<string, { in: number; out: number }>;
 }
 
@@ -55,6 +60,8 @@ export interface CxViewOptions {
   shown: (groupId: string) => number;
   isGroupKind: (kind: string) => boolean;
   hiddenEdgeKinds?: ReadonlySet<string>;
+  /** False for edge kinds that shape the layout but are not drawn. */
+  isRendered?: (kind: string) => boolean;
 }
 
 export const MORE_SUFFIX = '::more';
@@ -173,27 +180,56 @@ export function buildViewGraph(nodes: readonly CxNode[], edges: readonly CxEdge[
     d[key]++;
   };
 
+  // In the source hierarchy, whatever is expanded: does one end contain the other?
+  const nested = (a: string, b: string): boolean => {
+    for (const [top, low] of [[a, b], [b, a]]) {
+      let cur = h.byId.get(low);
+      let guard = 0;
+      while (cur?.parent !== undefined && guard++ < 10000) {
+        if (cur.parent === top) return true;
+        cur = h.byId.get(cur.parent);
+      }
+    }
+    return false;
+  };
+
   const merged = new Map<string, CxViewEdge>();
+  const layoutOnly = new Map<string, CxViewEdge>();
+  const dropped: CxDroppedEdge[] = [];
   for (const e of edges) {
-    if (opt.hiddenEdgeKinds?.has(e.kind)) continue;
-    if (!h.byId.has(e.from) || !h.byId.has(e.to) || e.from === e.to) continue;
-    bump(e.from, 'out');
-    bump(e.to, 'in');
+    const drawn = opt.isRendered?.(e.kind) !== false;
+    if (drawn && opt.hiddenEdgeKinds?.has(e.kind)) continue;
+    if (!h.byId.has(e.from) || !h.byId.has(e.to)) {
+      dropped.push({ edge: e, reason: 'unknown-end' });
+      continue;
+    }
+    if (e.from === e.to) {
+      dropped.push({ edge: e, reason: 'self' });
+      continue;
+    }
+    if (drawn) {
+      bump(e.from, 'out');
+      bump(e.to, 'in');
+    }
     const from = rep.get(e.from)!;
     const to = rep.get(e.to)!;
-    if (from === to || contains(from, to) || contains(to, from)) continue;
+    if (from === to || contains(from, to) || contains(to, from)) {
+      if (nested(e.from, e.to)) dropped.push({ edge: e, reason: 'ancestor' });
+      continue;
+    }
     const key = from + '\u0000' + to + '\u0000' + e.kind;
-    const hit = merged.get(key);
+    const target = drawn ? merged : layoutOnly;
+    const hit = target.get(key);
     if (hit) {
       hit.count++;
       hit.edges.push(e);
       if (hit.label !== e.label) hit.label = undefined;
     } else {
-      merged.set(key, { id: key, from, to, kind: e.kind, count: 1, label: e.label, edges: [e] });
+      target.set(key, { id: key, from, to, kind: e.kind, count: 1, label: e.label, edges: [e] });
     }
   }
 
-  return { nodes: out, byId, edges: [...merged.values()], rep, degree };
+  return { nodes: out, byId, edges: [...merged.values()], layoutEdges: [...layoutOnly.values()], dropped, rep, degree };
 }
 
 /**

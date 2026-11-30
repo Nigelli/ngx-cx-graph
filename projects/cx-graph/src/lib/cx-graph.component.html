@@ -28,14 +28,14 @@
     <button type="button" class="cx-btn" (click)="expandAll()">{{ text().expandAll }}</button>
     <button type="button" class="cx-btn" (click)="collapseAll()">{{ text().collapseAll }}</button>
     <span class="cx-sep" aria-hidden="true"></span>
-    <button type="button" class="cx-btn cx-btn--icon" [attr.aria-label]="text().zoomOut" (click)="zoomOut()">
+    <button type="button" class="cx-btn cx-btn--icon" [attr.aria-label]="text().zoomOut" (click)="byUser(); zoomOut()">
       <ng-container [ngTemplateOutlet]="ui" [ngTemplateOutletContext]="{ $implicit: 'minus' }" />
     </button>
     <span class="cx-zoom">{{ zoomPct() }}%</span>
-    <button type="button" class="cx-btn cx-btn--icon" [attr.aria-label]="text().zoomIn" (click)="zoomIn()">
+    <button type="button" class="cx-btn cx-btn--icon" [attr.aria-label]="text().zoomIn" (click)="byUser(); zoomIn()">
       <ng-container [ngTemplateOutlet]="ui" [ngTemplateOutletContext]="{ $implicit: 'plus' }" />
     </button>
-    <button type="button" class="cx-btn" (click)="fit()">{{ text().fit }}</button>
+    <button type="button" class="cx-btn" (click)="byUser(); fit()">{{ text().fit }}</button>
     <span class="cx-toolbar__status">{{ text().showing(visibleCount(), totalCount()) }}</span>
     <ng-content select="[cxToolbarEnd]" />
     @if (legend()) {
@@ -46,6 +46,30 @@
   </div>
 }
 
+<ng-template #legendBody>
+  @if (legendNodes().length) {
+    <span class="cx-legend__title">{{ text().nodeTypes }}</span>
+    @for (n of legendNodes(); track n.key) {
+      <span class="cx-legend__row">
+        <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: n.icon }" />
+        <span>{{ n.label }}</span>
+      </span>
+    }
+  }
+  @if (legendEdges().length) {
+    <span class="cx-legend__title">{{ text().edgeTypes }}</span>
+    @for (e of legendEdges(); track e.key) {
+      <button type="button" class="cx-legend__edge" [attr.aria-pressed]="e.on" (click)="toggleEdgeKind(e.key)">
+        <svg aria-hidden="true" width="32" height="8" viewBox="0 0 32 8">
+          <path d="M1 4 L31 4" [style.stroke]="e.color" [attr.stroke-width]="e.width" [attr.stroke-dasharray]="e.dash" />
+        </svg>
+        <span>{{ e.label }}</span>
+      </button>
+    }
+  }
+</ng-template>
+
+<div class="cx-body">
 <div
   #viewport
   class="cx-viewport"
@@ -139,14 +163,21 @@
 
     @for (e of edgeVms(); track e.id) {
       @if (e.badge) {
-        <span
+        <button
+          type="button"
           class="cx-edge__badge"
           [class.cx-dim]="edgeLevel(e) === 0"
+          [attr.data-cx-edge]="e.id"
+          [attr.tabindex]="e.count > 1 ? 0 : -1"
+          [attr.aria-label]="e.badge + ', ' + text().showEdges(e.count)"
+          [attr.aria-expanded]="openEdge() === e.id"
           [style.left.px]="e.mid.x"
           [style.top.px]="e.mid.y"
           [style.border-color]="e.color"
-          >{{ e.badge }}</span
+          (click)="onBadgeClick(e)"
         >
+          {{ e.badge }}
+        </button>
       }
     }
 
@@ -251,21 +282,36 @@
       </header>
       <div class="cx-card__body">
         <div class="cx-card__title" [class.cx-mono]="c.vm.type.mono">{{ c.vm.title }}</div>
-        @if (c.detail; as detail) {
-          <div class="cx-card__custom">
-            <ng-container [ngTemplateOutlet]="detail" [ngTemplateOutletContext]="c.vm.ctx" />
-          </div>
-        }
         @for (f of c.fields; track $index) {
           <div class="cx-field">
             <span class="cx-field__label">{{ f.label }}</span>
             <span class="cx-field__value" [class.cx-mono]="f.mono">{{ f.value }}</span>
           </div>
         }
+        @if (c.detail; as detail) {
+          <div class="cx-card__custom">
+            <ng-container [ngTemplateOutlet]="detail" [ngTemplateOutletContext]="c.ctx" />
+          </div>
+        }
         <div class="cx-card__relations">
           <span>{{ text().incoming(c.incoming) }}</span>
           <span>{{ text().outgoing(c.outgoing) }}</span>
         </div>
+        @if (c.relations?.length) {
+          <ul class="cx-card__links">
+            @for (r of c.relations; track r.key) {
+              <li>
+                <button type="button" class="cx-link" (click)="showRelation(r.id)">
+                  <span class="cx-link__dot" aria-hidden="true" [style.background]="r.color"></span>
+                  <span class="cx-link__text">{{ r.text }}</span>
+                  @if (r.count > 1) {
+                    <span class="cx-link__count">×{{ r.count }}</span>
+                  }
+                </button>
+              </li>
+            }
+          </ul>
+        }
       </div>
       <footer class="cx-card__foot">
         @for (a of c.actions; track a.id; let first = $first) {
@@ -288,28 +334,36 @@
     </section>
   }
 
-  @if (legend() && legendOpen() && vms().length) {
-    <div class="cx-legend">
-      @if (legendNodes().length) {
-        <span class="cx-legend__title">{{ text().nodeTypes }}</span>
-        @for (n of legendNodes(); track n.key) {
-          <span class="cx-legend__row">
-            <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: n.icon }" />
-            <span>{{ n.label }}</span>
-          </span>
+  @if (edgeList(); as list) {
+    <div class="cx-edge-list" role="dialog" [attr.aria-label]="list.kindLabel" [style.transform]="'translate(' + list.x + 'px,' + list.y + 'px)'">
+      <div class="cx-edge-list__head">
+        <span class="cx-link__dot" aria-hidden="true" [style.background]="list.color"></span>
+        <span class="cx-card__kind">{{ list.kindLabel }}</span>
+        <span class="cx-card__grow"></span>
+        <button type="button" class="cx-card__close" [attr.aria-label]="text().close" (click)="closeEdgeList()">
+          <ng-container [ngTemplateOutlet]="ui" [ngTemplateOutletContext]="{ $implicit: 'close' }" />
+        </button>
+      </div>
+      <ul class="cx-card__links">
+        @for (item of list.items; track $index) {
+          <li>
+            <button type="button" class="cx-link cx-edge-list__item" (click)="pickEdge(list, item)">
+              <span class="cx-link__text">
+                @if (item.edge.label) {
+                  <b>{{ item.edge.label }}</b>
+                }
+                {{ item.from }} → {{ item.to }}
+              </span>
+            </button>
+          </li>
         }
-      }
-      @if (legendEdges().length) {
-        <span class="cx-legend__title">{{ text().edgeTypes }}</span>
-        @for (e of legendEdges(); track e.key) {
-          <button type="button" class="cx-legend__edge" [attr.aria-pressed]="e.on" (click)="toggleEdgeKind(e.key)">
-            <svg aria-hidden="true" width="32" height="8" viewBox="0 0 32 8">
-              <path d="M1 4 L31 4" [style.stroke]="e.color" [attr.stroke-width]="e.width" [attr.stroke-dasharray]="e.dash" />
-            </svg>
-            <span>{{ e.label }}</span>
-          </button>
-        }
-      }
+      </ul>
+    </div>
+  }
+
+  @if (legendShown() && legendPosition() !== 'side') {
+    <div class="cx-legend" [class.cx-legend--right]="legendPosition() === 'overlay-right'">
+      <ng-container [ngTemplateOutlet]="legendBody" />
     </div>
   }
 
@@ -335,4 +389,10 @@
       ></span>
     </div>
   }
+</div>
+@if (legendShown() && legendPosition() === 'side') {
+  <div class="cx-legend cx-legend--side">
+    <ng-container [ngTemplateOutlet]="legendBody" />
+  </div>
+}
 </div>

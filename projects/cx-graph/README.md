@@ -102,10 +102,11 @@ provideCxGraph({
 | `plural` | Noun for group summaries, for example "tool calls". |
 | `icon` | Icon name. See [Icons](#icons). |
 | `border` | `'solid'` or `'dashed'`. |
-| `mono` | Monospace title on one line. |
+| `mono` | Monospace title, on one line unless `titleLines` says otherwise. |
 | `emphasis` | Heavier border and larger title. |
 | `group` | Treat as a group even with no children. |
-| `size` | `{ width, height }` or a function. The layout needs fixed sizes. Default 240 by 76, or 240 by 56 for `mono`. |
+| `size` | `{ width, height }` or a function. Without it the box is 240 wide and as high as the content the type declares. See [Node sizes](#node-sizes). |
+| `titleLines`, `subtitleLines` | Lines the title and subtitle may take. Longer text ends in an ellipsis. Default 2 for the title (1 for `mono`) and 1 for the subtitle. |
 | `title`, `subtitle`, `ref` | Text. `title` defaults to `node.label`. `ref` is a short reference shown after the kind label. |
 | `status` | Returns `{ label, tone }` for the status chip and the colour bar. Without it, `node.status` is mapped by name (`done`, `running`, `failed` and so on). |
 | `fill` | Returns a tone that fills the whole node. |
@@ -121,13 +122,38 @@ provideCxGraph({
 | `dash` | SVG dash pattern. |
 | `arrow` | Draw an arrowhead. Default true. |
 | `layout` | Whether edges of this kind decide where nodes go. Default true. Set it to false for edges that are drawn but must not pull nodes out of order, such as evidence links across a sequence of steps. |
+| `render` | Whether edges of this kind are drawn. Default true. With `render: false` the edges still shape the layout, but they are not drawn, not counted, not in the legend and not affected by the legend's filters. Use it for edges that exist only to put nodes in order. |
 | `hideInLegend` | Leave the kind out of the legend. |
+
+### Kinds you did not declare
+
+A kind without an entry gets a neutral look, and an undeclared edge kind shapes the layout like any other. To change that, set `defaultNodeType` and `defaultEdgeType`, as inputs or in `provideCxGraph`:
+
+```html
+<cx-graph [defaultEdgeType]="{ layout: false, dash: [2, 4] }" ... />
+```
+
+A default type is used as it is for every undeclared kind. It is not merged into the declared types. Undeclared kinds are in the legend under their own name (`side_channel` becomes "Side channel"), so they can be filtered.
+
+### Node sizes
+
+The layout needs the size of every box before it draws anything, so content does not resize a box. Without `size`, the height comes from what the type declares:
+
+| Content | Height |
+|---|---|
+| Kind line and a title of two lines | 76 |
+| `mono`: kind line and a title of one line | 56 |
+| Each extra line of `titleLines` | + 17 |
+| A subtitle, for the nodes where `subtitle` returns text | + 4 + 16 per line of `subtitleLines` |
+
+Text that does not fit its lines ends in an ellipsis. With your own `size`, or with a `cxNodeBody` template, the content has to fit the box you chose. In dev mode the console warns once per kind when it does not.
 
 A **tone** is a colour role: `basic`, `primary`, `success`, `info`, `warning` or `danger`. You can use any other name once you define its three colours. See [Theming](#theming).
 
 ## Groups, paging and lazy loading
 
-- A collapsed group is one card that summarises its children by status. Edges to its children merge into one edge with a count.
+- A collapsed group is one card that summarises its children by status. Edges to its children merge into one edge with a count. The count is a button: it opens a list of the edges it stands for, and picking one reveals the node at its hidden end.
+- When a group opens, its header stays where it is and the view pans just far enough to show the group. A group larger than the view shows its start. `revealOnExpand` changes this: `'none'` never pans, `'fit-group'` also zooms out until the group fits.
 - `expandDepth` (default 1) and `collapseThreshold` (default 12) decide which groups start open.
 - An open group shows `pageSize` children (default 8) and a "Show more" stub. Edges to the hidden children point at the stub.
 - When a group's `childCount` is higher than the number of loaded children, the graph calls `hooks.loadChildren(parent, { offset, limit })` and merges the result.
@@ -151,9 +177,14 @@ hooks: CxGraphHooks = {
 | `direction` | `'RIGHT' \| 'DOWN'` | `'RIGHT'` | Layout direction. |
 | `layout` | `CxLayoutEngine` | built in | Another layout engine. |
 | `layoutOptions` | partial options | | `layerGap`, `nodeGap`, `padding`, `wrapAt`. |
+| `layoutStability` | `'full' \| 'preserve'` | `'full'` | `'preserve'` keeps what is on screen in place when the data changes. See [Live graphs](#live-graphs). |
+| `revealOnExpand` | `'none' \| 'keep-header' \| 'fit-group'` | `'keep-header'` | What the view does when a group opens. |
+| `defaultNodeType`, `defaultEdgeType` | type | | Types for kinds that are not declared. |
 | `expandDepth`, `collapseThreshold`, `pageSize` | number | 1, 12, 8 | See above. |
 | `highlight` | ids | `null` | Nodes to emphasise, for example one path. The rest is dimmed. |
 | `toolbar`, `legend`, `minimap` | boolean | `true` | Show the built-in toolbar, legend and minimap. |
+| `legendPosition` | `'overlay-left' \| 'overlay-right' \| 'side'` | `'overlay-left'` | Where the legend goes. `'side'` gives it its own column next to the canvas. An open overlay legend covers part of the canvas, and `fit()` and an opening group keep clear of that part when the canvas is at least 732 pixels wide. |
+| `cardRelations` | `'count' \| 'list'` | `'count'` | `'list'` adds every relation of the node to the detail card as a link that reveals the other end. |
 | `wheel` | `'pan' \| 'zoom' \| 'none'` | `'pan'` | What the mouse wheel does. Ctrl or Cmd plus wheel always zooms. Use `'none'` when the page must keep scrolling. |
 | `minZoom`, `maxZoom` | number | 0.2, 2 | Zoom limits. |
 | `labels` | partial `CxGraphLabels` | English | Every user-visible string, for translation. |
@@ -173,6 +204,10 @@ Bind these to your router or store to keep the state in the URL.
 | `cxNavigate` | `{ node, action }` | A card action is used. `hooks.navigate` is called too. |
 | `cxHover` | `CxNode \| null` | The hovered or focused node changes. |
 | `cxNodeClick` | `CxNode` | A node is clicked. |
+| `cxEdgeClick` | `{ edges, kind }` | An edge badge is used (`edges` holds every merged edge), or one edge is picked from its list. |
+| `cxBackgroundClick` | `{ point, world }` | Empty canvas is clicked. Use it to clear your own state, such as a `highlight`. |
+| `cxViewportChange` | `{ x, y, k, source }` | The view moved or zoomed and came to rest. `source` is `'user'` for pan, zoom, minimap and keyboard, and `'api'` for method calls, fits and reveals. |
+| `cxInteraction` | `'start' \| 'end'` | `interacting()` changed. |
 
 | Method or signal | Purpose |
 |---|---|
@@ -180,7 +215,9 @@ Bind these to your router or store to keep the state in the URL.
 | `zoomIn()`, `zoomOut()`, `zoomAt(k, point?)`, `zoom()` | Zoom control and the current zoom. |
 | `expandAll()`, `collapseAll()`, `toggle(id, open?)` | Group control. |
 | `showMore(groupId)` | Show the next page of a group. |
-| `reveal(id)` | Open every group around a node, pin it and centre it. Use this for deep links. |
+| `reveal(id)` | Open every group around a node, pin it and centre it. Use this for deep links. It returns a `Promise<boolean>`. While the graph is hidden (a closed tab, `display: none`) the request waits until the canvas has a size. When the node is not in the graph yet, it waits up to five seconds for it. The promise resolves to `true` once the node is centred, and to `false` when the wait ran out or a later `reveal` took over. |
+| `interacting()` | True while the user works with the graph: a pointer is down, the view is being panned or zoomed, or a card or an edge list is open. |
+| `droppedEdges()` | The input edges that are not on screen because of what they join. See [Edges that are not drawn](#edges-that-are-not-drawn). |
 | `focusNode(id)` | Move keyboard focus to a visible node. |
 | `visibleCount()`, `totalCount()`, `matchCount()` | Counts for your own toolbar. |
 
@@ -198,6 +235,11 @@ To build the toolbar from your own components, set `[toolbar]="false"` and call 
     <app-evidence-preview [entry]="node.data" />
   </ng-template>
 
+  <!-- Or keep the type's fields and add to them. -->
+  <ng-template cxNodeDetail="order" mode="append" let-node let-fields="fields">
+    <app-order-lines [order]="node.data" />
+  </ng-template>
+
   <!-- Replace the content of the node box for one kind. -->
   <ng-template cxNodeBody="host" let-node let-status="status">
     <app-host-chip [host]="node.data" />
@@ -205,7 +247,7 @@ To build the toolbar from your own components, set `[toolbar]="false"` and call 
 </cx-graph>
 ```
 
-Leave the kind empty (`cxNodeDetail=""`) to match every kind that has no template of its own.
+Leave the kind empty (`cxNodeDetail=""`) to match every kind that has no template of its own. A `cxNodeDetail` template replaces the type's `detail` fields unless it has `mode="append"`, which puts it below them. In both modes the fields are in the template context as `fields`.
 
 ### Icons
 
@@ -273,23 +315,55 @@ const engine: CxLayoutEngine = {
 
 The result can be a promise, so an engine can run in a web worker.
 
+### When the layout runs
+
+The layout runs when the boxes or the edges it works with change: a node or edge is added or removed, a group opens or closes, an edge kind is switched off, a size changes, or the direction or `layoutOptions` change. It does not run for anything else. A new `nodeTypes` or `edgeTypes` object with the same settings does nothing. A change of label, tone, icon or status is drawn without a layout.
+
+### Live graphs
+
+By default every layout starts from scratch, so a node that arrives can move the nodes that were there. With `layoutStability="preserve"` the graph hands the engine the layout that is on screen (`input.previous`), and the built-in engine then:
+
+- keeps the order of the nodes in every layer, and puts new nodes next to what they connect to;
+- keeps every node at its position, and lets a group that grew push its neighbours only as far as it must;
+- keeps the cells of a grid, so new children of a group fill on after the existing ones.
+
+The view stays on the node nearest its centre. Some changes still move nodes, because the graph has changed shape: a new edge that puts an existing node in a later layer, a wider node in an earlier layer, and a node or group that got smaller or went away (its scope is packed again, in the same order). A change of direction always starts from scratch.
+
+A custom engine may use `input.previous` or ignore it.
+
+To hold updates back while someone is reading, watch `interacting()` or `(cxInteraction)`.
+
+### Edges that are not drawn
+
+Three kinds of edge in the input are left out:
+
+| Reason | What it is |
+|---|---|
+| `unknown-end` | `from` or `to` is not the id of a node. |
+| `ancestor` | One end contains the other, for example a group and one of its own children. |
+| `self` | `from` and `to` are the same node. |
+
+`droppedEdges()` lists them with the reason. In dev mode the console warns once per reason, with a count and the first few edges. An edge between two nodes that are folded into the same collapsed group is not an error and is not listed.
+
 ## Keyboard
 
 | Key | Action |
 |---|---|
 | Tab | Move into and out of the graph. All nodes share one tab stop. |
 | Arrow keys | Move to the nearest node in that direction |
-| Enter | Pin or unpin the node. The detail card stays open while pinned. |
+| Enter | Pin or unpin the node. The detail card stays open while pinned. On an edge count: open the list of its edges. |
 | Space | Expand or collapse a group |
-| Escape | Unpin and close the card |
+| Escape | Close the edge list, or unpin and close the card |
 | `+`, `-`, `0` | Zoom in, zoom out, fit |
 
 Mouse and touch: drag to pan, Ctrl or Cmd plus wheel or pinch to zoom, hover for the detail card, click to pin it.
 
 ## Limits
 
-- Node sizes are fixed per type. Content does not resize the box.
-- The built-in layout is deterministic but not incremental. When nodes are added, existing nodes can move. Moves are animated, and a group you expand stays where it is on screen.
+- Boxes are sized before they are drawn. The height follows the lines a type declares, not the text itself, and longer text ends in an ellipsis.
+- The built-in layout is not incremental by default. `layoutStability="preserve"` keeps nodes in place when a graph grows, within the limits described under [Live graphs](#live-graphs).
+- Only edges with a count or a label have a badge to click. A plain edge is not interactive. Use `cardRelations="list"` to reach every edge from its node.
+- Edges that go from one node to several nodes in an open group are drawn one by one. They are not bundled.
 - Nodes outside the viewport are not rendered once more than 300 are visible. Edges are always rendered.
 
 ## License

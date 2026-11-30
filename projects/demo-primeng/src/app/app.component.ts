@@ -4,7 +4,7 @@ import { ButtonModule } from 'primeng/button';
 import { SelectButtonModule } from 'primeng/selectbutton';
 import { TagModule } from 'primeng/tag';
 import { ToggleSwitchModule } from 'primeng/toggleswitch';
-import { CxDirection, CxGraphComponent, CxGraphHooks, CxIconDirective, CxNode } from 'ngx-cx-graph';
+import { CxDirection, CxEdge, CxGraphComponent, CxGraphHooks, CxIconDirective, CxNode } from 'ngx-cx-graph';
 import { PIPELINE_EDGES, PIPELINE_EDGE_TYPES, PIPELINE_NODES, PIPELINE_NODE_TYPES, RUN_ORDER } from './pipeline';
 
 @Component({
@@ -15,7 +15,8 @@ import { PIPELINE_EDGES, PIPELINE_EDGE_TYPES, PIPELINE_NODES, PIPELINE_NODE_TYPE
 })
 export class AppComponent implements OnDestroy {
   readonly nodes = signal<CxNode[]>(PIPELINE_NODES);
-  readonly edges = PIPELINE_EDGES;
+  readonly edges = signal<CxEdge[]>(PIPELINE_EDGES);
+  private added = 0;
   readonly nodeTypes = PIPELINE_NODE_TYPES;
   readonly edgeTypes = PIPELINE_EDGE_TYPES;
 
@@ -52,6 +53,26 @@ export class AppComponent implements OnDestroy {
         this.running.set(false);
       }
     }, 450);
+  }
+
+  /**
+   * Adds an export job and its dataset, as a live feed would. The graph has
+   * `layoutStability="preserve"`, so what is on screen stays where it is.
+   */
+  grow(): void {
+    const i = ++this.added;
+    const job = 'job-export-' + i;
+    const out = 'ds-export-' + i;
+    this.nodes.update((list) => [
+      ...list,
+      { id: job, kind: 'job', parent: 's-serve', label: 'export_' + i, status: 'queued', data: { schedule: '0 5 * * *', duration: 'Not run yet' } },
+      { id: out, kind: 'dataset', parent: 's-serve', label: 'export_' + i, status: 'queued', data: { schema: 'exports.export_' + i, freshness: 'Daily by 06:00' } },
+    ]);
+    this.edges.update((list) => [
+      ...list,
+      { from: i % 2 ? 'ds-rev' : 'ds-funnel', to: job, kind: 'reads' },
+      { from: job, to: out, kind: 'writes' },
+    ]);
   }
 
   private patch(next: (n: CxNode) => string | undefined): void {

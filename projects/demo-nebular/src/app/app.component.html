@@ -24,18 +24,17 @@
             [hooks]="hooks"
             [highlight]="highlight()"
             [(selected)]="selected"
+            legendPosition="side"
+            cardRelations="list"
+            (cxEdgeClick)="onEdgeClick($event)"
             [labels]="{ findPlaceholder: 'Find a search, source or claim', canvas: 'Run graph' }"
           >
             <!-- Icons come from Nebular's Eva pack. -->
             <ng-template cxIcon let-name><nb-icon [icon]="name" /></ng-template>
 
-            <!-- The app renders a source its own way inside the detail card. -->
-            <ng-template cxNodeDetail="source" let-node>
+            <!-- The app adds its own view of a source below the type's fields. -->
+            <ng-template cxNodeDetail="source" mode="append" let-node>
               <div class="source">
-                <div class="tag-row">
-                  <span class="tag">{{ node.data.site }}</span>
-                  <span class="tag">{{ node.data.type }}</span>
-                </div>
                 <blockquote>{{ node.data.snippet }}</blockquote>
                 <div class="hint">Found by searching "{{ node.data.query }}"</div>
               </div>
@@ -73,12 +72,12 @@
           </nb-card-body>
         </nb-card>
         <nb-card>
-          <nb-card-header>Navigate hook log</nb-card-header>
+          <nb-card-header>Event log</nb-card-header>
           <nb-card-body>
             @for (line of log(); track $index) {
               <code>{{ line }}</code>
             } @empty {
-              <span class="hint">Use an action on a node's detail card.</span>
+              <span class="hint">Use an action on a node's detail card, or collapse Search and click a ×N badge.</span>
             }
           </nb-card-body>
         </nb-card>

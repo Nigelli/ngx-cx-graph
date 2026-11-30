@@ -8,7 +8,15 @@ import {
   NbThemeService,
   NbToastrService,
 } from '@nebular/theme';
-import { CxGraphComponent, CxGraphHooks, CxIconDirective, CxNavigateEvent, CxNode, CxNodeDetailDirective } from 'ngx-cx-graph';
+import {
+  CxEdgeClickEvent,
+  CxGraphComponent,
+  CxGraphHooks,
+  CxIconDirective,
+  CxNavigateEvent,
+  CxNode,
+  CxNodeDetailDirective,
+} from 'ngx-cx-graph';
 import { buildResearchRun } from './research-run';
 
 @Component({
@@ -66,6 +74,10 @@ export class AppComponent {
 
   showSource(id: string): void {
     this.graphRef()?.reveal(id);
+  }
+
+  onEdgeClick(e: CxEdgeClickEvent): void {
+    this.log.update((l) => [`edge click → ${e.edges.length} × ${e.kind}`, ...l].slice(0, 6));
   }
 
   private onNavigate(e: CxNavigateEvent<CxNode>): void {

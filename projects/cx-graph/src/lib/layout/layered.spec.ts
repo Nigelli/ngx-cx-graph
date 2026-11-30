@@ -103,3 +103,54 @@ describe('layeredLayout', () => {
     expect(r.width).toBe(0);
   });
 });
+
+describe('layeredLayout with a previous layout', () => {
+  const options = { ...CX_DEFAULT_LAYOUT_OPTIONS };
+  const leaf = (id: string, parent?: string) => ({ id, parent, width: 240, height: 76 });
+  const edge = (from: string, to: string) => ({ id: from + '>' + to, from, to });
+
+  it('keeps every node in place when a node is added to the end of a flow', () => {
+    const nodes = [leaf('a'), leaf('b'), leaf('c'), leaf('d')];
+    const edges = [edge('a', 'b'), edge('a', 'c'), edge('b', 'd'), edge('c', 'd')];
+    const first = layeredLayout({ nodes, edges, options });
+    const next = layeredLayout({
+      nodes: [...nodes, leaf('e')],
+      edges: [...edges, edge('d', 'e')],
+      options,
+      previous: first.nodes,
+    });
+    for (const n of nodes) expect(next.nodes.get(n.id)).toEqual(first.nodes.get(n.id));
+    expect(next.nodes.get('e')!.x).toBeGreaterThan(first.nodes.get('d')!.x);
+  });
+
+  it('keeps the order of a layer when a new node would otherwise change it', () => {
+    // On its own, the new edge from x pulls c above b.
+    const nodes = [leaf('a'), leaf('b'), leaf('c')];
+    const edges = [edge('a', 'b'), edge('a', 'c')];
+    const first = layeredLayout({ nodes, edges, options });
+    expect(first.nodes.get('b')!.y).toBeLessThan(first.nodes.get('c')!.y);
+    const grown = { nodes: [leaf('x'), ...nodes, leaf('y')], edges: [edge('x', 'c'), ...edges, edge('y', 'b')], options };
+    const stable = layeredLayout({ ...grown, previous: first.nodes });
+    expect(stable.nodes.get('b')!.y).toBeLessThan(stable.nodes.get('c')!.y);
+  });
+
+  it('keeps the cells of a grid when a group gets another child', () => {
+    const group = { id: 'g', width: 280, height: 0, container: true };
+    const kids = Array.from({ length: 7 }, (_, i) => leaf('k' + i, 'g'));
+    const first = layeredLayout({ nodes: [group, ...kids], edges: [], options });
+    const next = layeredLayout({ nodes: [group, ...kids, leaf('k7', 'g')], edges: [], options, previous: first.nodes });
+    for (const k of kids) expect(next.nodes.get(k.id)).toEqual(first.nodes.get(k.id));
+    expect(next.nodes.has('k7')).toBeTrue();
+  });
+
+  it('packs a scope again, in the same order, when a member shrank', () => {
+    const nodes = [leaf('a'), { ...leaf('b'), height: 400 }, leaf('c')];
+    const edges = [edge('a', 'b'), edge('a', 'c')];
+    const first = layeredLayout({ nodes, edges, options });
+    const next = layeredLayout({ nodes: [leaf('a'), leaf('b'), leaf('c')], edges, options, previous: first.nodes });
+    const b = next.nodes.get('b')!;
+    const c = next.nodes.get('c')!;
+    expect(b.y).toBeLessThan(c.y);
+    expect(c.y - (b.y + b.height)).toBe(options.nodeGap);
+  });
+});

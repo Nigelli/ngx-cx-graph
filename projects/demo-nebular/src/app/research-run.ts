@@ -37,6 +37,8 @@ export const RUN_NODE_TYPES: Record<string, CxNodeType<any>> = {
     plural: 'tool calls',
     icon: 'settings-2-outline',
     mono: true,
+    // The box grows by one line for the subtitle. No size is set here.
+    subtitle: (n) => n.data.query,
     status: run,
     detail: (n) => [
       { label: 'Query', value: n.data.query, mono: true },
@@ -50,6 +52,7 @@ export const RUN_NODE_TYPES: Record<string, CxNodeType<any>> = {
     icon: 'file-text-outline',
     ref: (n) => n.data.ref,
     status: (n) => ({ label: n.data.type, tone: 'basic' }),
+    detail: (n) => [{ label: 'Site', value: n.data.site }],
     actions: () => [
       { id: 'source', label: 'Open source' },
       { id: 'cite', label: 'Copy citation' },
@@ -95,11 +98,13 @@ export const RUN_NODE_TYPES: Record<string, CxNodeType<any>> = {
   }),
 };
 
-// The steps ran one after another, so "then" edges set the layout.
+// The steps ran one after another, so "then" edges set the layout. They
+// say nothing the order of the steps does not say already, so they are
+// not drawn (`render: false`).
 // Evidence edges link a source to a claim wherever each happens to sit.
 // They are drawn, but they do not decide where anything goes.
 export const RUN_EDGE_TYPES: Record<string, CxEdgeType> = {
-  then: { label: 'Then', tone: 'basic', width: 1.5 },
+  then: { label: 'Then', render: false },
   runs: { label: 'Runs', tone: 'basic', width: 1.5 },
   found: { label: 'Found', tone: 'info', width: 1.5 },
   supports: { label: 'Supports', tone: 'success', width: 2, layout: false },

@@ -112,3 +112,40 @@ describe('defaultExpanded', () => {
     expect(ancestorsOf(tree, 'i1')).toEqual(['inner', 'small']);
   });
 });
+
+describe('buildViewGraph: undrawn and dropped edges', () => {
+  const build = (extra: CxEdge[], expanded: string[], hidden: string[] = []) =>
+    buildViewGraph(nodes, [...edges, ...extra], {
+      expanded: new Set(expanded),
+      shown: () => 10,
+      isGroupKind: () => false,
+      hiddenEdgeKinds: new Set(hidden),
+      isRendered: (kind) => kind !== 'then',
+    });
+
+  it('keeps edges of an undrawn kind for the layout only', () => {
+    const v = build([], ['step'], ['then']);
+    expect(v.edges.some((e) => e.kind === 'then')).toBeFalse();
+    expect(v.layoutEdges.map((e) => [e.from, e.to])).toEqual([['t1', 't2']]);
+    // The undrawn edge is not counted as a relation of its ends.
+    expect(v.degree.get('t2')).toEqual({ in: 1, out: 0 });
+  });
+
+  it('reports edges it cannot place, with the reason', () => {
+    const v = build(
+      [
+        { id: 'x', from: 'plan', to: 'missing', kind: 'runs' },
+        { id: 'y', from: 'step', to: 't1', kind: 'runs' },
+        { id: 'z', from: 'out', to: 'out', kind: 'runs' },
+      ],
+      [],
+    );
+    expect(v.dropped.map((d) => [d.edge.id, d.reason])).toEqual([
+      ['x', 'unknown-end'],
+      ['y', 'ancestor'],
+      ['z', 'self'],
+    ]);
+    // Two siblings folded into one collapsed group are not an error.
+    expect(v.dropped.some((d) => d.edge.kind === 'then')).toBeFalse();
+  });
+});

@@ -272,9 +272,16 @@ button {
 
 // ---- Canvas
 
+.cx-body {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+
 .cx-viewport {
   position: relative;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   background: var(--_canvas);
@@ -301,6 +308,11 @@ button {
   top: 0;
   transform-origin: 0 0;
   pointer-events: none;
+}
+
+// The view moves with the nodes' own timing, so a held node stays still.
+:host(.cx-graph--gliding) .cx-world {
+  transition: transform 0.22s ease;
 }
 
 .cx-empty {
@@ -362,7 +374,14 @@ button {
   white-space: nowrap;
   background: var(--_surface);
   color: var(--_text);
+  pointer-events: auto;
+  cursor: pointer;
   transition: opacity 0.15s;
+
+  &:hover,
+  &[aria-expanded='true'] {
+    background: var(--_surface-2);
+  }
 
   &.cx-dim {
     opacity: 0.15;
@@ -434,6 +453,7 @@ button {
 }
 
 .cx-node__head {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -442,6 +462,7 @@ button {
 }
 
 .cx-node__title {
+  flex: none;
   display: -webkit-box;
   overflow: hidden;
   font-size: 13px;
@@ -449,15 +470,13 @@ button {
   font-weight: 600;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  -webkit-line-clamp: var(--cx-title-lines, 2);
+  line-clamp: var(--cx-title-lines, 2);
 }
 
 .cx-node--mono .cx-node__title {
   font-family: var(--_mono);
   font-size: 12.5px;
-  -webkit-line-clamp: 1;
-  line-clamp: 1;
 }
 
 .cx-node--emphasis .cx-node__title {
@@ -466,11 +485,15 @@ button {
 }
 
 .cx-node__sub {
+  flex: none;
+  display: -webkit-box;
   overflow: hidden;
   font-size: 12px;
   line-height: 16px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--cx-sub-lines, 1);
+  line-clamp: var(--cx-sub-lines, 1);
   color: var(--_hint);
 }
 
@@ -759,6 +782,87 @@ button {
   }
 }
 
+.cx-card__links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 168px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.cx-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--_radius-control);
+  background: transparent;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  color: var(--_text);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--_surface-2);
+  }
+}
+
+.cx-link__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.cx-link__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cx-link__count {
+  flex: none;
+  font-weight: 700;
+  color: var(--_hint);
+}
+
+.cx-edge-list {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  width: min(300px, calc(100% - 16px));
+  max-height: 260px;
+  border: 1px solid var(--_border);
+  border-radius: calc(var(--_radius) + 2px);
+  background: var(--_surface);
+  box-shadow: var(--_shadow);
+  cursor: default;
+
+  .cx-card__links {
+    max-height: none;
+    padding: 6px;
+  }
+}
+
+.cx-edge-list__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  border-bottom: 1px solid var(--_divider);
+}
+
 .cx-card__foot {
   flex: none;
   display: flex;
@@ -793,6 +897,23 @@ button {
   border-radius: var(--_radius);
   background: var(--_surface);
   cursor: default;
+}
+
+.cx-legend--right {
+  left: auto;
+  right: 12px;
+  top: 12px;
+  bottom: auto;
+  // Leave the corner below to the minimap.
+  max-height: calc(100% - 156px);
+}
+
+.cx-legend--side {
+  position: static;
+  flex: none;
+  max-height: none;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
 }
 
 .cx-legend__title {
@@ -885,6 +1006,10 @@ button {
   .cx-more,
   .cx-group,
   .cx-edges g {
+    transition: none;
+  }
+
+  :host(.cx-graph--gliding) .cx-world {
     transition: none;
   }
 }
