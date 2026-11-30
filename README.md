@@ -113,7 +113,7 @@ npm run build:lib
 
 ## Releasing
 
-Pushing a tag that matches `v*` publishes `dist/cx-graph` to npm through the Release workflow. Update the version in `projects/cx-graph/package.json` and the changelog first.
+Pushing a tag that matches `v*` stages `dist/cx-graph` on npm through the Release workflow. A staged version is not public until a maintainer approves it with two-factor authentication, on npmjs.com or with `npm stage approve <stage-id>`. Update the version in `projects/cx-graph/package.json` and the changelog first.
 
 ## License
 

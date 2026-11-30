@@ -1,12 +1,13 @@
 name: Release
 
-# Publishes the ngx-cx-graph library to npm whenever a tag matching `v*`
-# (e.g. v0.1.0) is pushed.
+# Stages the ngx-cx-graph library on npm whenever a tag matching `v*`
+# (e.g. v0.2.0) is pushed. A staged version is not public yet: a maintainer
+# approves it with 2FA, on npmjs.com or with `npm stage approve <stage-id>`
+# (`npm stage list ngx-cx-graph` shows the id).
 #
-# Auth is npm Trusted Publishing (OIDC). It must be configured on the npm
-# side first (package -> Settings -> Trusted Publisher) and must match this
-# repo AND this workflow's filename (release.yml). Until then a tag push
-# fails at the publish step.
+# Auth is npm Trusted Publishing (OIDC), set up under package -> Settings ->
+# Trusted Publisher for this repo AND this workflow's filename (release.yml).
+# The trusted publisher allows `npm stage publish` only, not `npm publish`.
 on:
   push:
     tags:
@@ -22,7 +23,7 @@ concurrency:
 
 jobs:
   publish:
-    name: Build & publish to npm
+    name: Build & stage on npm
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -45,6 +46,6 @@ jobs:
       - name: Build library (production)
         run: npm run build:lib
 
-      - name: Publish to npm (Trusted Publishing + provenance)
-        run: npm publish --provenance --access public
+      - name: Stage on npm (Trusted Publishing)
+        run: npm stage publish --access public
         working-directory: dist/cx-graph
