@@ -1,7 +1,18 @@
 <header>
   <strong>cx-graph</strong>
   <span class="sub">PrimeNG demo · data pipeline</span>
+  <p-selectbutton
+    [options]="datasets"
+    [ngModel]="dataset()"
+    (ngModelChange)="setDataset($event)"
+    optionLabel="label"
+    optionValue="value"
+    size="small"
+    [allowEmpty]="false"
+  />
   <span class="grow"></span>
+  <label class="dark"><p-toggleswitch [(ngModel)]="chain" /> Trace chain</label>
+  <label class="dark"><p-toggleswitch [(ngModel)]="reduce" /> Hide implied edges</label>
   @if (last()) {
     <p-tag severity="secondary" [value]="last()" />
   }
@@ -18,6 +29,10 @@
     [hooks]="hooks"
     [direction]="direction"
     [expandDepth]="2"
+    [collapseThreshold]="large() ? 100 : 12"
+    [pageSize]="large() ? 100 : 8"
+    [trace]="chain ? 'chain' : 'neighbours'"
+    [reduce]="reduce"
     layoutStability="preserve"
     wheel="zoom"
     [labels]="{ canvas: 'Pipeline', findPlaceholder: 'Find a job or dataset' }"
@@ -25,8 +40,10 @@
     <ng-template cxIcon let-name><i class="pi" [class]="name"></i></ng-template>
     <ng-container cxToolbarEnd>
       <p-selectbutton [options]="directions" [(ngModel)]="direction" optionLabel="label" optionValue="value" size="small" [allowEmpty]="false" />
-      <p-button label="Add a job" icon="pi pi-plus" size="small" severity="secondary" (onClick)="grow()" />
-      <p-button label="Simulate run" icon="pi pi-play" size="small" [loading]="running()" (onClick)="run()" />
+      @if (!large()) {
+        <p-button label="Add a job" icon="pi pi-plus" size="small" severity="secondary" (onClick)="grow()" />
+        <p-button label="Simulate run" icon="pi pi-play" size="small" [loading]="running()" (onClick)="run()" />
+      }
     </ng-container>
   </cx-graph>
 </main>

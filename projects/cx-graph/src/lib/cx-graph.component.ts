@@ -60,7 +60,18 @@ import {
   CxViewportEvent,
 } from './model';
 import { CxIconDirective, CxNodeBodyDirective, CxNodeDetailDirective } from './templates';
-import { CxViewGraph, CxViewNode, ancestorsOf, buildHierarchy, buildViewGraph, defaultExpanded } from './view-graph';
+import {
+  CxTrace,
+  CxTraceScope,
+  CxViewGraph,
+  CxViewNode,
+  ancestorsOf,
+  buildHierarchy,
+  buildViewGraph,
+  defaultExpanded,
+  isolateView,
+  traceView,
+} from './view-graph';
 
 interface Scene {
   view: CxViewGraph;
@@ -162,6 +173,9 @@ interface CardVm {
 }
 
 const TOGGLE_ACTION = 'cx:toggle';
+const ISOLATE_ACTION = 'cx:isolate';
+/** Above this many edges on screen, edges at rest are drawn fainter. */
+const DENSE_ABOVE = 80;
 const CARD_WIDTH = 340;
 const DEFAULT_SIZE = { width: 240, height: 76 };
 const MONO_SIZE = { width: 240, height: 56 };
@@ -197,6 +211,7 @@ function isThenable<T>(v: unknown): v is PromiseLike<T> {
   host: {
     class: 'cx-graph',
     '[class.cx-graph--panning]': 'panning()',
+    '[class.cx-graph--dense]': 'dense()',
     '[class.cx-graph--still]': '!animate()',
     '[class.cx-graph--gliding]': 'gliding()',
   },
@@ -252,6 +267,28 @@ export class CxGraphComponent {
   readonly legendOpen = model(true);
   /** Node ids to emphasise, for example one path. Everything else is dimmed. */
   readonly highlight = input<ReadonlySet<string> | readonly string[] | null>(null);
+  /**
+   * What lights up around the hovered or pinned node. `neighbours`: the
+   * nodes one edge away. `chain`: everything upstream and downstream of it.
+   * A number: that many steps along edges in either direction.
+   */
+  readonly trace = input<'neighbours' | CxTraceScope>('neighbours');
+  /**
+   * Leaves out edges that a longer path of the same kind already implies:
+   * A to C when A to B and B to C are there. `true` for every edge kind, or
+   * a list of kinds. `impliedCount()` tells how many edges this hides.
+   */
+  readonly reduce = input<boolean | readonly string[]>(false);
+  /**
+   * Id of the node the graph is isolated on, or null. While it is set, only
+   * that node, what it is connected to and the groups around them are laid
+   * out and drawn.
+   */
+  readonly isolated = model<string | null>(null);
+  /** How far an isolated view reaches from its node. */
+  readonly isolateScope = input<CxTraceScope>('chain');
+  /** Whether the detail card offers to isolate its node. */
+  readonly isolateAction = input(true);
 
   // ---- Chrome
   readonly toolbar = input(true);
@@ -351,15 +388,47 @@ export class CxGraphComponent {
   );
   private readonly expandedSet = computed<ReadonlySet<string>>(() => this.expanded() ?? this.defaults());
 
-  private readonly view = computed(() =>
+  private readonly reduceKind = computed<((kind: string) => boolean) | undefined>(() => {
+    const reduce = this.reduce();
+    if (!reduce) return undefined;
+    if (reduce === true) return () => true;
+    const kinds = new Set(reduce);
+    return (kind) => kinds.has(kind);
+  });
+
+  /** The visible graph before isolation. */
+  private readonly fullView = computed(() =>
     buildViewGraph(this.allNodes(), this.allEdges(), {
       expanded: this.expandedSet(),
       shown: (id) => this.shown().get(id) ?? this.pageSize(),
       isGroupKind: this.isGroupKind(),
       hiddenEdgeKinds: this.hiddenEdgeKinds(),
       isRendered: this.kindFlags().isRendered,
+      reduce: this.reduceKind(),
     }),
   );
+
+  /** The visible node the graph is isolated on, and what stays with it. */
+  protected readonly isolation = computed(() => {
+    const id = this.isolated();
+    const node = id ? this.hierarchy().byId.get(id) : undefined;
+    const full = this.fullView();
+    const rep = node ? full.rep.get(node.id) : undefined;
+    if (!node || !rep) return null;
+    return {
+      id: rep,
+      title: this.titleOf(node, this.allNodeTypes()),
+      keep: traceView(full, rep, this.isolateScope()).nodes,
+    };
+  });
+
+  private readonly view = computed(() => {
+    const isolation = this.isolation();
+    return isolation ? isolateView(this.fullView(), isolation.keep) : this.fullView();
+  });
+
+  /** Number of source edges that `reduce` hides. */
+  readonly impliedCount = computed(() => this.fullView().implied.reduce((sum, e) => sum + e.count, 0));
 
   /** Input edges that are not on screen because of what they join, with the reason. */
   readonly droppedEdges = computed<readonly CxDroppedEdge[]>(() => this.view().dropped);
@@ -399,6 +468,11 @@ export class CxGraphComponent {
   private layoutRun = 0;
   private laidOut: { input: unknown; engine: CxLayoutEngine; direction: CxDirection; result?: CxLayoutResult } | null = null;
   private latestView: CxViewGraph | null = null;
+  /** The isolated node of the layout that was asked for last. */
+  private isolatedOn: string | null = null;
+  /** The view before the graph was isolated, to go back to. */
+  private viewBefore: { tx: number; ty: number; k: number } | null = null;
+  private refit: 'fit' | 'restore' | null = null;
 
   // ---- Viewport
   protected readonly tx = signal(0);
@@ -446,18 +520,28 @@ export class CxGraphComponent {
       const { input } = this.layoutInput();
       const engine = this.layout() ?? this.config.layout ?? { layout: layeredLayout };
       const stability = this.layoutStability();
+      const isolatedOn = this.isolation()?.id ?? null;
       untracked(() => {
         this.latestView = view;
         const last = this.laidOut;
+        const switched = isolatedOn !== this.isolatedOn;
+        this.isolatedOn = isolatedOn;
         if (last && last.input === input && last.engine === engine) {
           // Same boxes and edges: keep the layout, show the new content.
           if (last.result) this.commit({ view, layout: last.result });
           return;
         }
+        if (switched && this.fitted) {
+          // Going into isolation fits the smaller graph. Coming out goes back to the old view.
+          if (isolatedOn && !this.viewBefore) this.viewBefore = { tx: this.tx(), ty: this.ty(), k: this.zoom() };
+          this.refit = isolatedOn ? 'fit' : 'restore';
+        }
         const run = ++this.layoutRun;
         const direction = input.options.direction;
         const before = this.scene()?.layout.nodes;
-        const previous = stability === 'preserve' && before?.size && last?.direction === direction ? before : undefined;
+        // An isolated graph is another graph: there is nothing to keep in place.
+        const previous =
+          stability === 'preserve' && !switched && before?.size && last?.direction === direction ? before : undefined;
         const job: NonNullable<typeof this.laidOut> = { input, engine, direction };
         this.laidOut = job;
         const done = (result: CxLayoutResult) => {
@@ -893,6 +977,15 @@ export class CxGraphComponent {
     return total;
   });
 
+  /** What the hovered or pinned node is connected to, as far as `trace` reaches. */
+  private readonly focusTrace = computed<CxTrace | null>(() => {
+    const scene = this.scene();
+    const focus = this.focusId();
+    if (!scene || !focus) return null;
+    const trace = this.trace();
+    return traceView(scene.view, focus, trace === 'neighbours' ? 1 : trace);
+  });
+
   /** Ids that stay at full strength. Null means nothing is dimmed. */
   protected readonly lit = computed<ReadonlySet<string> | null>(() => {
     const scene = this.scene();
@@ -901,16 +994,9 @@ export class CxGraphComponent {
     const matches = this.matches();
     let lit: Set<string> | null = null;
 
-    if (focus) {
-      const core = new Set<string>([focus]);
-      if (scene.view.byId.get(focus)?.expanded) {
-        for (const v of scene.view.nodes) if (this.under(scene.view, v, focus)) core.add(v.id);
-      }
-      lit = new Set(core);
-      for (const e of scene.view.edges) {
-        if (core.has(e.from)) lit.add(e.to);
-        if (core.has(e.to)) lit.add(e.from);
-      }
+    const trace = this.focusTrace();
+    if (focus && trace) {
+      lit = new Set(trace.nodes);
     } else {
       const h = this.highlight();
       const ids = h ? (h instanceof Set ? h : new Set(h as readonly string[])) : null;
@@ -937,15 +1023,6 @@ export class CxGraphComponent {
     return lit;
   });
 
-  private under(view: CxViewGraph, v: CxViewNode, ancestor: string): boolean {
-    let cur: CxViewNode | undefined = v;
-    while (cur?.parent !== undefined) {
-      if (cur.parent === ancestor) return true;
-      cur = view.byId.get(cur.parent);
-    }
-    return false;
-  }
-
   protected isDim(id: string): boolean {
     const lit = this.lit();
     return !!lit && !lit.has(id);
@@ -955,14 +1032,24 @@ export class CxGraphComponent {
   protected edgeLevel(e: EdgeVm): 0 | 1 | 2 {
     const lit = this.lit();
     if (!lit) return 1;
-    const focus = this.focusId();
-    if (focus) {
-      const scene = this.scene()!;
-      const touches = (id: string) => id === focus || this.under(scene.view, scene.view.byId.get(id)!, focus);
-      return touches(e.from) || touches(e.to) ? 2 : 0;
-    }
+    const trace = this.focusTrace();
+    if (trace) return trace.edges.has(e.id) ? 2 : 0;
     return lit.has(e.from) && lit.has(e.to) ? 2 : 0;
   }
+
+  /** The edges in drawing order: the emphasised ones last, so they lie on top. */
+  protected readonly drawnEdges = computed(() => {
+    const list = this.edgeVms().map((e) => ({ e, level: this.edgeLevel(e) }));
+    return list.some((d) => d.level === 2) ? [...list].sort((a, b) => a.level - b.level) : list;
+  });
+
+  protected readonly dense = computed(() => this.edgeVms().length > DENSE_ABOVE);
+
+  /** Where the note about the isolated node sits: the middle of the free canvas. */
+  protected readonly isolateLeft = computed(() => {
+    const inset = this.insets();
+    return inset.left + (this.size().width - inset.left - inset.right) / 2;
+  });
 
   protected readonly tabId = computed(() => {
     const active = this.active();
@@ -989,6 +1076,9 @@ export class CxGraphComponent {
       actions.push({ id: TOGGLE_ACTION, label: vm.expanded ? text.collapse('').trim() : text.expand('').trim() });
     }
     actions.push(...(vm.type.actions?.(vm.node) ?? []));
+    if (this.isolateAction()) {
+      actions.push({ id: ISOLATE_ACTION, label: this.isolation()?.id === vm.id ? text.showAll : text.isolate });
+    }
 
     // Relations count every edge that crosses the node's boundary.
     let incoming = 0;
@@ -1200,8 +1290,26 @@ export class CxGraphComponent {
     // A stable relayout keeps the view on the node nearest its centre.
     if (preserved && !this.anchor && old && this.fitted) this.holdNearest(old, scene);
     this.scene.set(scene);
-    const k = this.zoom();
     let moved = false;
+    if (this.refit) {
+      const back = this.refit === 'restore' ? this.viewBefore : null;
+      if (back) {
+        this.tx.set(back.tx);
+        this.ty.set(back.ty);
+        this.zoom.set(back.k);
+      } else {
+        this.resetView();
+        // The opening view may not hold all of it. The isolated node itself must be in it.
+        const rect = this.isolatedOn ? scene.layout.nodes.get(this.isolatedOn) : undefined;
+        if (rect) this.showBox(rect, false);
+      }
+      if (this.refit === 'restore') this.viewBefore = null;
+      this.refit = null;
+      this.anchor = null;
+      this.opened = null;
+      moved = true;
+    }
+    const k = this.zoom();
     if (this.anchor) {
       const rect = scene.layout.nodes.get(this.anchor.id);
       if (rect) {
@@ -1374,6 +1482,18 @@ export class CxGraphComponent {
     return true;
   }
 
+  /** Shows only a node, what it is connected to and the groups around them. */
+  isolate(id: string): void {
+    this.selected.set(null);
+    this.hover.set(null);
+    this.isolated.set(id);
+  }
+
+  /** Leaves the isolated view. */
+  showAll(): void {
+    this.isolated.set(null);
+  }
+
   /** Shows the next page of a group's children. */
   showMore(groupId: string): void {
     const now = this.shown().get(groupId) ?? this.pageSize();
@@ -1411,6 +1531,8 @@ export class CxGraphComponent {
     if (!h.byId.has(id)) return false;
     pending.started = true;
     clearTimeout(pending.timer);
+    // A node that the isolated view leaves out can only be shown in the whole graph.
+    if (this.isolation() && this.view().rep.get(id) !== id) this.isolated.set(null);
     const chain = ancestorsOf(nodes, id);
     const set = new Set(this.expandedSet());
     const shown = new Map(this.shown());
@@ -1638,7 +1760,12 @@ export class CxGraphComponent {
         this.closeEdgeList();
         return;
       }
-      if (this.selected() || this.hover()) event.stopPropagation();
+      if (this.selected() || this.hover()) {
+        event.stopPropagation();
+      } else if (this.isolation()) {
+        event.stopPropagation();
+        this.showAll();
+      }
       this.selected.set(null);
       this.hover.set(null);
     } else if (event.key === '+' || event.key === '=') {
@@ -1708,6 +1835,12 @@ export class CxGraphComponent {
       void this.toggle(card.vm.node.id);
       return;
     }
+    if (action.id === ISOLATE_ACTION) {
+      event.preventDefault();
+      if (this.isolation()?.id === card.vm.id) this.showAll();
+      else this.isolate(card.vm.node.id);
+      return;
+    }
     const e: CxNavigateEvent<any> = { node: card.vm.node, action };
     this.cxNavigate.emit(e);
     this.hooks().navigate?.(e);
@@ -1737,7 +1870,7 @@ export class CxGraphComponent {
 
   protected onPointerDown(event: PointerEvent): void {
     const target = event.target as HTMLElement;
-    if (event.button !== 0 || target.closest('.cx-card, .cx-legend, .cx-minimap, .cx-edge-list')) return;
+    if (event.button !== 0 || target.closest('.cx-card, .cx-legend, .cx-minimap, .cx-edge-list, .cx-isolate')) return;
     this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     this.pressed.set(true);
     if (this.pointers.size === 2) {

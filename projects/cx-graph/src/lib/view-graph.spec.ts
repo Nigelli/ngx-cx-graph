@@ -1,5 +1,5 @@
 import { CxEdge, CxNode } from './model';
-import { ancestorsOf, buildViewGraph, defaultExpanded, moreId } from './view-graph';
+import { ancestorsOf, buildViewGraph, defaultExpanded, isolateView, moreId, traceView } from './view-graph';
 
 const nodes: CxNode[] = [
   { id: 'plan', kind: 'item' },
@@ -147,5 +147,79 @@ describe('buildViewGraph: undrawn and dropped edges', () => {
     ]);
     // Two siblings folded into one collapsed group are not an error.
     expect(v.dropped.some((d) => d.edge.kind === 'then')).toBeFalse();
+  });
+});
+
+describe('reduceEdges, traceView and isolateView', () => {
+  const chainNodes: CxNode[] = ['a', 'b', 'c', 'd', 'x', 'y', 'e'].map((id) => ({ id, kind: 'item' }));
+  const chainEdges: CxEdge[] = [
+    { id: 'ab', from: 'a', to: 'b', kind: 'flow' },
+    { id: 'bc', from: 'b', to: 'c', kind: 'flow' },
+    { id: 'cd', from: 'c', to: 'd', kind: 'flow' },
+    { id: 'ac', from: 'a', to: 'c', kind: 'flow' },
+    { id: 'xb', from: 'x', to: 'b', kind: 'flow' },
+    { id: 'cy', from: 'c', to: 'y', kind: 'flow' },
+    { id: 'ad', from: 'a', to: 'd', kind: 'note' },
+  ];
+  const build = (reduce?: (kind: string) => boolean, list = chainEdges, all = chainNodes, expanded: string[] = []) =>
+    buildViewGraph(all, list, { expanded: new Set(expanded), shown: () => 10, isGroupKind: () => false, reduce });
+  const ids = (set: Iterable<string>) => [...set].sort();
+  const sources = (edges: { edges: CxEdge[] }[]) => edges.map((e) => e.edges[0].id).sort();
+
+  it('leaves out an edge that a longer path of the same kind implies', () => {
+    const v = build(() => true);
+    expect(sources(v.implied)).toEqual(['ac']);
+    // `ad` has another kind than the path from a to d, so it stays.
+    expect(sources(v.edges)).toEqual(['ab', 'ad', 'bc', 'cd', 'cy', 'xb']);
+  });
+
+  it('reduces only the kinds it is asked to', () => {
+    expect(build((kind) => kind === 'note').implied).toEqual([]);
+    expect(build().implied).toEqual([]);
+  });
+
+  it('keeps every node reachable when edges form a cycle', () => {
+    const cycle: CxEdge[] = [
+      { id: 'ab', from: 'a', to: 'b', kind: 'flow' },
+      { id: 'bc', from: 'b', to: 'c', kind: 'flow' },
+      { id: 'ac', from: 'a', to: 'c', kind: 'flow' },
+      { id: 'cb', from: 'c', to: 'b', kind: 'flow' },
+    ];
+    const v = build(() => true, cycle);
+    expect(v.implied.length).toBe(1);
+    expect(ids(traceView(v, 'a', 'chain').nodes)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('traces a number of steps in either direction', () => {
+    const v = build();
+    const one = traceView(v, 'b', 1);
+    expect(ids(one.nodes)).toEqual(['a', 'b', 'c', 'x']);
+    expect(ids(one.edges.values()).length).toBe(3);
+    expect(ids(traceView(v, 'b', 2).nodes)).toEqual(['a', 'b', 'c', 'd', 'x', 'y']);
+  });
+
+  it('traces the chain upstream and downstream, not sideways', () => {
+    const v = build();
+    const t = traceView(v, 'd', 'chain');
+    // y is downstream of c, but neither upstream nor downstream of d.
+    expect(ids(t.nodes)).toEqual(['a', 'b', 'c', 'd', 'x']);
+    expect(t.edges.has(v.edges.find((e) => e.edges[0].id === 'cy')!.id)).toBeFalse();
+    expect(traceView(v, 'e', 'chain').nodes.size).toBe(1);
+  });
+
+  it('traces from everything inside an open group', () => {
+    const v = buildViewGraph(nodes, edges, { expanded: new Set(['step']), shown: () => 10, isGroupKind: () => false });
+    const t = traceView(v, 'step', 1);
+    expect(ids(t.core)).toEqual(['step', 't1', 't2', 't3']);
+    expect(ids(t.nodes)).toEqual(['out', 'plan', 'step', 't1', 't2', 't3']);
+  });
+
+  it('isolates the kept nodes, the groups around them and the edges between them', () => {
+    const v = buildViewGraph(nodes, edges, { expanded: new Set(['step']), shown: () => 10, isGroupKind: () => false });
+    const cut = isolateView(v, traceView(v, 'out', 'chain').nodes);
+    expect(cut.nodes.map((n) => n.id)).toEqual(['plan', 'step', 't1', 'out']);
+    expect(cut.edges.map((e) => e.from + '>' + e.to).sort()).toEqual(['plan>t1', 't1>out']);
+    expect(cut.rep.has('t2')).toBeFalse();
+    expect(cut.byId.has('t3')).toBeFalse();
   });
 });

@@ -324,6 +324,30 @@ button {
   color: var(--_hint);
 }
 
+.cx-isolate {
+  position: absolute;
+  top: 12px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 5px 6px 5px 14px;
+  transform: translateX(-50%);
+  border: 1px solid var(--_accent);
+  border-radius: calc(var(--_radius) + 2px);
+  background: var(--_surface);
+  box-shadow: var(--_shadow);
+  font-size: 13px;
+  cursor: default;
+}
+
+.cx-isolate__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .cx-dim {
   opacity: 0.3;
 }
@@ -338,12 +362,27 @@ button {
   pointer-events: none;
 
   g {
-    opacity: 0.9;
+    opacity: var(--cx-edge-rest, 0.9);
     transition: opacity 0.15s;
   }
 
   g.cx-dim {
     opacity: 0.1;
+  }
+
+  g.cx-strong {
+    opacity: 1;
+  }
+}
+
+// With many edges on screen, the ones at rest step back so the nodes stay readable.
+:host(.cx-graph--dense) .cx-edges {
+  g {
+    opacity: var(--cx-edge-rest, 0.45);
+  }
+
+  g.cx-dim {
+    opacity: 0.06;
   }
 
   g.cx-strong {
@@ -503,6 +542,12 @@ button {
   box-shadow:
     0 0 0 1px var(--_accent),
     0 0 0 4px var(--_accent-tint);
+}
+
+.cx-isolated.cx-node,
+.cx-isolated.cx-group {
+  border-color: var(--_accent);
+  box-shadow: 0 0 0 2px var(--_accent);
 }
 
 .cx-match.cx-node,

@@ -1,10 +1,11 @@
-import { Component, OnDestroy, signal } from '@angular/core';
+import { Component, Injector, OnDestroy, afterNextRender, computed, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ButtonModule } from 'primeng/button';
 import { SelectButtonModule } from 'primeng/selectbutton';
 import { TagModule } from 'primeng/tag';
 import { ToggleSwitchModule } from 'primeng/toggleswitch';
 import { CxDirection, CxEdge, CxGraphComponent, CxGraphHooks, CxIconDirective, CxNode } from 'ngx-cx-graph';
+import { LINEAGE_EDGES, LINEAGE_EDGE_TYPES, LINEAGE_NODES } from './lineage';
 import { PIPELINE_EDGES, PIPELINE_EDGE_TYPES, PIPELINE_NODES, PIPELINE_NODE_TYPES, RUN_ORDER } from './pipeline';
 
 @Component({
@@ -14,11 +15,24 @@ import { PIPELINE_EDGES, PIPELINE_EDGE_TYPES, PIPELINE_NODES, PIPELINE_NODE_TYPE
   styleUrl: './app.component.scss',
 })
 export class AppComponent implements OnDestroy {
+  private readonly injector = inject(Injector);
+  private readonly graph = viewChild.required(CxGraphComponent);
   readonly nodes = signal<CxNode[]>(PIPELINE_NODES);
   readonly edges = signal<CxEdge[]>(PIPELINE_EDGES);
   private added = 0;
   readonly nodeTypes = PIPELINE_NODE_TYPES;
-  readonly edgeTypes = PIPELINE_EDGE_TYPES;
+  readonly edgeTypes = { ...PIPELINE_EDGE_TYPES, ...LINEAGE_EDGE_TYPES };
+
+  readonly datasets = [
+    { label: 'Nightly pipeline', value: 'pipeline' },
+    { label: 'Warehouse lineage (large)', value: 'lineage' },
+  ];
+  readonly dataset = signal<'pipeline' | 'lineage'>('pipeline');
+  readonly large = computed(() => this.dataset() === 'lineage');
+  /** Light up the whole chain around a node, not only its neighbours. */
+  chain = true;
+  /** Leave out edges that a longer path already implies. */
+  reduce = false;
 
   readonly directions = [
     { label: 'Top down', value: 'DOWN' },
@@ -33,6 +47,19 @@ export class AppComponent implements OnDestroy {
   readonly hooks: CxGraphHooks = {
     navigate: (e) => this.last.set(`${e.action.label} → ${e.node.label}`),
   };
+
+  /** Swaps the data. The large graph opens every stage, so all of it is on screen. */
+  setDataset(value: 'pipeline' | 'lineage'): void {
+    clearInterval(this.timer);
+    this.running.set(false);
+    this.dataset.set(value);
+    this.direction = value === 'lineage' ? 'RIGHT' : 'DOWN';
+    this.nodes.set(value === 'lineage' ? LINEAGE_NODES : PIPELINE_NODES);
+    this.edges.set(value === 'lineage' ? LINEAGE_EDGES : PIPELINE_EDGES);
+    // Another graph: leave isolation and fit it once it is laid out.
+    this.graph().showAll();
+    afterNextRender(() => this.graph().fit(), { injector: this.injector });
+  }
 
   setDark(on: boolean): void {
     document.documentElement.classList.toggle('app-dark', on);

@@ -62,7 +62,7 @@ Each app uses a different design system and a different kind of graph, to show t
 
 | | Nebular | Material | PrimeNG |
 |---|---|---|---|
-| Graph | Run of a research agent: steps, searches, sources, claims | Attack graph | Data pipeline |
+| Graph | Run of a research agent: steps, searches, sources, claims | Attack graph | Data pipeline, and a generated warehouse lineage of 172 nodes and 460 edges |
 | Direction | Left to right | Switchable | Top down by default |
 | Theme | Preset plus one override, four Nebular themes | Preset, light and dark | Preset, light and dark, one custom tone |
 | Toolbar | Built in | Built from Material components on the public API | Built in, with PrimeNG controls projected in |

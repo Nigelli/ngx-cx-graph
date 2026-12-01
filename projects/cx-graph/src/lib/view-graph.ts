@@ -51,6 +51,8 @@ export interface CxViewGraph {
   rep: Map<string, string>;
   /** Source edges per source node id, ignoring hidden and undrawn kinds. */
   degree: Map<string, { in: number; out: number }>;
+  /** Edges left out because a longer path of the same kind joins their ends. */
+  implied: CxViewEdge[];
 }
 
 export interface CxViewOptions {
@@ -62,6 +64,8 @@ export interface CxViewOptions {
   hiddenEdgeKinds?: ReadonlySet<string>;
   /** False for edge kinds that shape the layout but are not drawn. */
   isRendered?: (kind: string) => boolean;
+  /** True for edge kinds whose implied edges are left out. See `reduceEdges`. */
+  reduce?: (kind: string) => boolean;
 }
 
 export const MORE_SUFFIX = '::more';
@@ -229,7 +233,175 @@ export function buildViewGraph(nodes: readonly CxNode[], edges: readonly CxEdge[
     }
   }
 
-  return { nodes: out, byId, edges: [...merged.values()], layoutEdges: [...layoutOnly.values()], dropped, rep, degree };
+  const drawnEdges = [...merged.values()];
+  const { kept, implied } = opt.reduce ? reduceEdges(drawnEdges, opt.reduce) : { kept: drawnEdges, implied: [] };
+  return { nodes: out, byId, edges: kept, layoutEdges: [...layoutOnly.values()], dropped, rep, degree, implied };
+}
+
+/**
+ * Transitive reduction, per edge kind. An edge from A to C is implied, and
+ * left out, when other edges of its kind already lead from A to C through
+ * at least one more node. What can be reached from where stays the same.
+ */
+export function reduceEdges(
+  edges: readonly CxViewEdge[],
+  reduce: (kind: string) => boolean,
+): { kept: CxViewEdge[]; implied: CxViewEdge[] } {
+  const byKind = new Map<string, CxViewEdge[]>();
+  for (const e of edges) {
+    if (!reduce(e.kind)) continue;
+    const list = byKind.get(e.kind);
+    if (list) list.push(e);
+    else byKind.set(e.kind, [e]);
+  }
+  const gone = new Set<CxViewEdge>();
+  for (const list of byKind.values()) {
+    const out = new Map<string, CxViewEdge[]>();
+    for (const e of list) {
+      const from = out.get(e.from);
+      if (from) from.push(e);
+      else out.set(e.from, [e]);
+    }
+    // Each edge is tested against what is left, so two edges never excuse each other.
+    for (const e of list) {
+      const seen = new Set<string>([e.from]);
+      const stack = [e.from];
+      let found = false;
+      while (stack.length && !found) {
+        const at = stack.pop()!;
+        for (const next of out.get(at) ?? []) {
+          if (next === e || gone.has(next) || seen.has(next.to)) continue;
+          if (next.to === e.to) {
+            found = true;
+            break;
+          }
+          seen.add(next.to);
+          stack.push(next.to);
+        }
+      }
+      if (found) gone.add(e);
+    }
+  }
+  return gone.size
+    ? { kept: edges.filter((e) => !gone.has(e)), implied: edges.filter((e) => gone.has(e)) }
+    : { kept: [...edges], implied: [] };
+}
+
+/**
+ * How far a trace reaches from its node. `chain`: everything upstream and
+ * everything downstream, following the direction of the edges. A number:
+ * that many steps along edges in either direction.
+ */
+export type CxTraceScope = 'chain' | number;
+
+export interface CxTrace {
+  /** The node itself and, for an open group, what is inside it. */
+  core: Set<string>;
+  /** The core and every node the trace reaches. */
+  nodes: Set<string>;
+  /** Ids of the edges on the trace. */
+  edges: Set<string>;
+}
+
+/** Finds what a visible node is connected to, in the graph that is on screen. */
+export function traceView(view: CxViewGraph, id: string, scope: CxTraceScope): CxTrace {
+  const core = new Set<string>([id]);
+  if (view.byId.get(id)?.expanded) {
+    for (const v of view.nodes) {
+      let cur: CxViewNode | undefined = v;
+      while (cur?.parent !== undefined) {
+        if (cur.parent === id) {
+          core.add(v.id);
+          break;
+        }
+        cur = view.byId.get(cur.parent);
+      }
+    }
+  }
+  const nodes = new Set(core);
+  const edges = new Set<string>();
+  const index = (key: 'from' | 'to') => {
+    const map = new Map<string, CxViewEdge[]>();
+    for (const e of view.edges) {
+      const list = map.get(e[key]);
+      if (list) list.push(e);
+      else map.set(e[key], [e]);
+    }
+    return map;
+  };
+  const out = index('from');
+  const into = index('to');
+
+  if (scope === 'chain') {
+    for (const [links, end] of [[out, 'to'], [into, 'from']] as const) {
+      const seen = new Set(core);
+      const stack = [...core];
+      while (stack.length) {
+        for (const e of links.get(stack.pop()!) ?? []) {
+          edges.add(e.id);
+          if (seen.has(e[end])) continue;
+          seen.add(e[end]);
+          nodes.add(e[end]);
+          stack.push(e[end]);
+        }
+      }
+    }
+    return { core, nodes, edges };
+  }
+
+  let frontier = [...core];
+  for (let step = 0; step < scope && frontier.length; step++) {
+    const next: string[] = [];
+    for (const at of frontier) {
+      for (const [links, end] of [[out, 'to'], [into, 'from']] as const) {
+        for (const e of links.get(at) ?? []) {
+          edges.add(e.id);
+          if (nodes.has(e[end])) continue;
+          nodes.add(e[end]);
+          next.push(e[end]);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return { core, nodes, edges };
+}
+
+/**
+ * Cuts a view down to the given nodes, the groups around them and the
+ * edges between them. An open group that is kept keeps what is inside it.
+ */
+export function isolateView(view: CxViewGraph, keep: ReadonlySet<string>): CxViewGraph {
+  const ids = new Set<string>();
+  for (const id of keep) {
+    let cur = view.byId.get(id);
+    while (cur && !ids.has(cur.id)) {
+      ids.add(cur.id);
+      cur = cur.parent !== undefined ? view.byId.get(cur.parent) : undefined;
+    }
+  }
+  // `view.nodes` lists a group before what is inside it.
+  const whole = new Set<string>();
+  for (const v of view.nodes) {
+    if (v.parent !== undefined && whole.has(v.parent)) {
+      ids.add(v.id);
+      if (v.expanded) whole.add(v.id);
+    } else if (v.expanded && keep.has(v.id)) {
+      whole.add(v.id);
+    }
+  }
+  const nodes = view.nodes.filter((v) => ids.has(v.id));
+  const both = (e: CxViewEdge) => ids.has(e.from) && ids.has(e.to);
+  const rep = new Map<string, string>();
+  for (const [source, standIn] of view.rep) if (ids.has(standIn)) rep.set(source, standIn);
+  return {
+    ...view,
+    nodes,
+    byId: new Map(nodes.map((v) => [v.id, v] as const)),
+    edges: view.edges.filter(both),
+    layoutEdges: view.layoutEdges.filter(both),
+    rep,
+  };
 }
 
 /**

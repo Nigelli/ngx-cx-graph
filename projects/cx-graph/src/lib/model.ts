@@ -222,6 +222,14 @@ export interface CxGraphLabels {
   relationIn: (kind: string, title: string) => string;
   /** One row of the relations list: an edge that leaves for `title`. */
   relationOut: (kind: string, title: string) => string;
+  /** Card action that shows only a node and what it is connected to. */
+  isolate: string;
+  /** Leaves the isolated view. */
+  showAll: string;
+  /** The note over an isolated view. */
+  isolated: (title: string) => string;
+  /** Toolbar note on the edges that `reduce` hides. */
+  implied: (count: number) => string;
 }
 
 /** Template context of `cxNodeDetail` and `cxNodeBody`. */

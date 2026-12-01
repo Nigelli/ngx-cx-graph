@@ -82,6 +82,10 @@ export const CX_DEFAULT_LABELS: CxGraphLabels = {
   showEdges: (count) => (count === 1 ? 'Show this edge' : `Show these ${count} edges`),
   relationIn: (kind, title) => `${kind} from ${title}`,
   relationOut: (kind, title) => `${kind} to ${title}`,
+  isolate: 'Isolate',
+  showAll: 'Show all',
+  isolated: (title) => `Connections of ${title}`,
+  implied: (count) => (count === 1 ? '1 implied edge hidden' : `${count} implied edges hidden`),
 };
 
 /** "tool_call" becomes "Tool call", "net.host" becomes "Host". */

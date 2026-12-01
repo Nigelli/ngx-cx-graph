@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0]
+
+Tools for graphs with too many edges to read at once. No change to the 0.2.0 API. Two defaults are different: the detail card has an Isolate button, and edges at rest are fainter when more than 80 are on screen.
+
+### Added
+- `trace` input: `'neighbours'` (default), `'chain'` or a number of steps. With `'chain'`, hovering or pinning a node lights up everything upstream and downstream of it.
+- Isolated view: the graph is laid out again with only one node, what it is connected to and the groups around them. Model `[(isolated)]`, inputs `isolateScope` and `isolateAction`, methods `isolate(id)` and `showAll()`. The detail card offers it, and Escape leaves it.
+- `reduce` input: leaves out edges that a longer path of the same kind already implies. `impliedCount()` and the toolbar tell how many.
+- `--cx-edge-rest` custom property for the opacity of edges at rest.
+- `traceView`, `isolateView` and `reduceEdges` are exported, with the types `CxTrace` and `CxTraceScope`.
+- Labels `isolate`, `showAll`, `isolated` and `implied`.
+- The PrimeNG sample has a second, large graph: a generated warehouse lineage.
+
+### Changed
+- Edges on the trace of the hovered or pinned node are drawn on top of the other edges.
+- With more than 80 edges on screen, edges at rest are drawn at an opacity of 0.45 instead of 0.9.
+
 ## [0.2.0]
 
 No change to the 0.1.0 API. Two defaults are different: a node with a subtitle gets a taller box, and the view pans to show a group when it opens. Everything else is opt-in.

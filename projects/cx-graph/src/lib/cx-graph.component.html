@@ -36,7 +36,12 @@
       <ng-container [ngTemplateOutlet]="ui" [ngTemplateOutletContext]="{ $implicit: 'plus' }" />
     </button>
     <button type="button" class="cx-btn" (click)="byUser(); fit()">{{ text().fit }}</button>
-    <span class="cx-toolbar__status">{{ text().showing(visibleCount(), totalCount()) }}</span>
+    <span class="cx-toolbar__status">
+      {{ text().showing(visibleCount(), totalCount()) }}
+      @if (impliedCount(); as implied) {
+        · {{ text().implied(implied) }}
+      }
+    </span>
     <ng-content select="[cxToolbarEnd]" />
     @if (legend()) {
       <button type="button" class="cx-btn" [attr.aria-pressed]="legendOpen()" (click)="legendOpen.set(!legendOpen())">
@@ -91,6 +96,7 @@
         [class.cx-group--open]="g.expanded"
         [class.cx-dim]="isDim(g.id)"
         [class.cx-pinned]="pinnedId() === g.id"
+        [class.cx-isolated]="isolation()?.id === g.id"
         [class.cx-match]="matches()?.has(g.id)"
         [style]="g.style"
       >
@@ -150,8 +156,9 @@
     }
 
     <svg class="cx-edges" aria-hidden="true" [attr.width]="world().width" [attr.height]="world().height">
-      @for (e of edgeVms(); track e.id) {
-        @let level = edgeLevel(e);
+      @for (d of drawnEdges(); track d.e.id) {
+        @let e = d.e;
+        @let level = d.level;
         <g [class.cx-dim]="level === 0" [class.cx-strong]="level === 2" [style.color]="e.color">
           <path class="cx-edge" [attr.d]="e.d" [attr.stroke-width]="level === 2 ? e.width + 0.75 : e.width" [attr.stroke-dasharray]="e.dash" />
           @if (e.head) {
@@ -161,12 +168,13 @@
       }
     </svg>
 
-    @for (e of edgeVms(); track e.id) {
+    @for (d of drawnEdges(); track d.e.id) {
+      @let e = d.e;
       @if (e.badge) {
         <button
           type="button"
           class="cx-edge__badge"
-          [class.cx-dim]="edgeLevel(e) === 0"
+          [class.cx-dim]="d.level === 0"
           [attr.data-cx-edge]="e.id"
           [attr.tabindex]="e.count > 1 ? 0 : -1"
           [attr.aria-label]="e.badge + ', ' + text().showEdges(e.count)"
@@ -215,6 +223,7 @@
           [class.cx-node--mono]="n.type.mono"
           [class.cx-dim]="isDim(n.id)"
           [class.cx-pinned]="pinnedId() === n.id"
+          [class.cx-isolated]="isolation()?.id === n.id"
           [class.cx-match]="matches()?.has(n.id)"
           [attr.data-cx-id]="n.id"
           [attr.data-cx-kind]="n.node.kind"
@@ -252,6 +261,13 @@
 
   @if (!vms().length) {
     <div class="cx-empty">{{ text().empty }}</div>
+  }
+
+  @if (isolation(); as iso) {
+    <div class="cx-isolate" role="status" [style.left.px]="isolateLeft()">
+      <span class="cx-isolate__text">{{ text().isolated(iso.title) }}</span>
+      <button type="button" class="cx-btn cx-btn--small" (click)="showAll()">{{ text().showAll }}</button>
+    </div>
   }
 
   @if (card(); as c) {

@@ -182,6 +182,10 @@ hooks: CxGraphHooks = {
 | `defaultNodeType`, `defaultEdgeType` | type | | Types for kinds that are not declared. |
 | `expandDepth`, `collapseThreshold`, `pageSize` | number | 1, 12, 8 | See above. |
 | `highlight` | ids | `null` | Nodes to emphasise, for example one path. The rest is dimmed. |
+| `trace` | `'neighbours' \| 'chain' \| number` | `'neighbours'` | What lights up around the hovered or pinned node. See [Large graphs](#large-graphs). |
+| `isolateScope` | `'chain' \| number` | `'chain'` | How far an isolated view reaches from its node. |
+| `isolateAction` | boolean | `true` | Whether the detail card offers to isolate its node. |
+| `reduce` | boolean or edge kinds | `false` | Leave out edges that a longer path of the same kind implies. |
 | `toolbar`, `legend`, `minimap` | boolean | `true` | Show the built-in toolbar, legend and minimap. |
 | `legendPosition` | `'overlay-left' \| 'overlay-right' \| 'side'` | `'overlay-left'` | Where the legend goes. `'side'` gives it its own column next to the canvas. An open overlay legend covers part of the canvas, and `fit()` and an opening group keep clear of that part when the canvas is at least 732 pixels wide. |
 | `cardRelations` | `'count' \| 'list'` | `'count'` | `'list'` adds every relation of the node to the detail card as a link that reveals the other end. |
@@ -196,6 +200,7 @@ hooks: CxGraphHooks = {
 | `[(hiddenEdgeKinds)]` | `ReadonlySet<string>` | Edge kinds switched off in the legend. |
 | `[(query)]` | `string` | Search text. |
 | `[(legendOpen)]` | `boolean` | Whether the legend is open. |
+| `[(isolated)]` | `string \| null` | Id of the node the graph is isolated on. |
 
 Bind these to your router or store to keep the state in the URL.
 
@@ -215,6 +220,8 @@ Bind these to your router or store to keep the state in the URL.
 | `zoomIn()`, `zoomOut()`, `zoomAt(k, point?)`, `zoom()` | Zoom control and the current zoom. |
 | `expandAll()`, `collapseAll()`, `toggle(id, open?)` | Group control. |
 | `showMore(groupId)` | Show the next page of a group. |
+| `isolate(id)`, `showAll()` | Show only a node and what it is connected to, and go back to the whole graph. |
+| `impliedCount()` | Number of edges that `reduce` hides. |
 | `reveal(id)` | Open every group around a node, pin it and centre it. Use this for deep links. It returns a `Promise<boolean>`. While the graph is hidden (a closed tab, `display: none`) the request waits until the canvas has a size. When the node is not in the graph yet, it waits up to five seconds for it. The promise resolves to `true` once the node is centred, and to `false` when the wait ran out or a later `reveal` took over. |
 | `interacting()` | True while the user works with the graph: a pointer is down, the view is being panned or zoomed, or a card or an edge list is open. |
 | `droppedEdges()` | The input edges that are not on screen because of what they join. See [Edges that are not drawn](#edges-that-are-not-drawn). |
@@ -269,6 +276,7 @@ Every colour, font and radius is a CSS custom property. Set them on `cx-graph` o
 | `--cx-accent` | Focus ring, pinned outline, primary button |
 | `--cx-accent-text`, `--cx-accent-contrast`, `--cx-accent-tint` | Accent as text, text on accent, accent wash |
 | `--cx-shadow` | Detail card shadow |
+| `--cx-edge-rest` | Opacity of edges that are neither highlighted nor dimmed. Default 0.9, or 0.45 with more than 80 edges on screen. |
 | `--cx-node-radius`, `--cx-control-radius` | Corner radii |
 | `--cx-<tone>-tint` | Chip background and node fill for a tone |
 | `--cx-<tone>-text` | Chip text for a tone |
@@ -345,6 +353,20 @@ Three kinds of edge in the input are left out:
 
 `droppedEdges()` lists them with the reason. In dev mode the console warns once per reason, with a count and the first few edges. An edge between two nodes that are folded into the same collapsed group is not an error and is not listed.
 
+## Large graphs
+
+A graph with hundreds of edges on screen is hard to read however it is laid out. These tools show less of it at a time.
+
+**Trace.** Hovering or pinning a node lights up what it is connected to and dims the rest. With `trace="chain"` that is everything upstream and downstream of the node, following the direction of the edges, instead of only its neighbours. A number lights that many steps in either direction. The edges on the trace are drawn on top of the others.
+
+**Isolate.** The detail card has an Isolate button, and `isolate(id)` or `[(isolated)]` do the same from code. The graph is then laid out again with only that node, what it is connected to and the groups around them. `isolateScope` sets how far that reaches: `'chain'` (default) or a number of steps. A note on the canvas names the node, and its button, Escape or `showAll()` go back to the whole graph and the view it had. Collapsed groups stay collapsed, and a group that is opened shows only the children that belong to the isolated view. `reveal()` of a node outside the isolated view leaves it first.
+
+**Reduce.** `[reduce]="true"` leaves out every edge that a longer path of the same kind already implies: A to C when A to B and B to C are there. Pass a list of edge kinds to reduce only those. What can be reached from where stays the same, so traces and isolated views do not change. The toolbar says how many edges are hidden, and `impliedCount()` gives the number.
+
+**Quieter edges.** With more than 80 edges on screen, edges at rest are drawn fainter, so the nodes and the highlighted edges stand out. Set `--cx-edge-rest` to an opacity to choose it yourself.
+
+All of this works on the graph that is on screen: an edge into a collapsed group counts as an edge to the group.
+
 ## Keyboard
 
 | Key | Action |
@@ -353,7 +375,7 @@ Three kinds of edge in the input are left out:
 | Arrow keys | Move to the nearest node in that direction |
 | Enter | Pin or unpin the node. The detail card stays open while pinned. On an edge count: open the list of its edges. |
 | Space | Expand or collapse a group |
-| Escape | Close the edge list, or unpin and close the card |
+| Escape | Close the edge list, or unpin and close the card, or leave the isolated view |
 | `+`, `-`, `0` | Zoom in, zoom out, fit |
 
 Mouse and touch: drag to pan, Ctrl or Cmd plus wheel or pinch to zoom, hover for the detail card, click to pin it.
@@ -364,6 +386,7 @@ Mouse and touch: drag to pan, Ctrl or Cmd plus wheel or pinch to zoom, hover for
 - The built-in layout is not incremental by default. `layoutStability="preserve"` keeps nodes in place when a graph grows, within the limits described under [Live graphs](#live-graphs).
 - Only edges with a count or a label have a badge to click. A plain edge is not interactive. Use `cardRelations="list"` to reach every edge from its node.
 - Edges that go from one node to several nodes in an open group are drawn one by one. They are not bundled.
+- Nodes cannot be dragged. Positions always come from the layout.
 - Nodes outside the viewport are not rendered once more than 300 are visible. Edges are always rendered.
 
 ## License
